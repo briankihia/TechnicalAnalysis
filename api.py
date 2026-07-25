@@ -1,0 +1,322 @@
+import os
+import asyncio
+import pandas as pd
+from datetime import datetime
+from typing import Optional, List, Dict
+from contextlib import asynccontextmanager
+
+from fastapi import FastAPI, BackgroundTasks, Query, HTTPException
+from fastapi.middleware.cors import CORSMiddleware
+from fastapi.staticfiles import StaticFiles
+from pydantic import BaseModel, Field
+
+import config
+from data_fetcher import DataFetcher
+from ta_engine import TechnicalAnalysisEngine
+from strategy import StrategyEngine
+from chart_plotter import ChartPlotter
+from notifier import Notifier
+
+# Ensure charts output directory exists
+os.makedirs("charts", exist_ok=True)
+
+# Shared In-Memory Application State
+STATE = {
+    "last_scan": None,
+    "is_scanning": False,
+    "signals": [],
+    "watchlist_cache": {},
+    "pair_diagrams": {},
+    "scan_counter": 0
+}
+
+# --- Pydantic Data Models ---
+class SystemStatusModel(BaseModel):
+    status: str = Field(..., example="online")
+    is_scanning: bool
+    last_scan: Optional[str]
+    total_active_signals: int
+    watchlist: List[str]
+    timeframe: str
+    scan_interval_minutes: int
+
+class WatchlistItemModel(BaseModel):
+    symbol: str
+    clean_symbol: str
+    price: float
+    change_pct: float
+    rsi: float
+    htf_bias: str
+    diagram_url: Optional[str]
+    last_updated: str
+
+class SignalModel(BaseModel):
+    symbol: str
+    clean_symbol: str
+    direction: str
+    price: float
+    stop_loss: float
+    take_profit: float
+    risk_reward: str
+    reason: str
+    pattern: Optional[str]
+    timeframe: str
+    chart_url: Optional[str]
+    timestamp: str
+
+class ScanResponseModel(BaseModel):
+    status: str
+    timestamp: str
+    total_signals: int
+    signals: List[SignalModel]
+
+
+# --- Core Business Logic ---
+def execute_market_scan() -> List[dict]:
+    """Executes market data retrieval, pattern recognition, diagram plotting for all pairs, and signal generation."""
+    STATE["is_scanning"] = True
+    fetcher = DataFetcher()
+    engine = StrategyEngine()
+    ta = TechnicalAnalysisEngine()
+
+    new_signals = []
+    watchlist_data = {}
+    pair_diagrams = {}
+
+    for symbol in config.WATCHLIST:
+        clean_symbol = symbol.replace("=X", "").replace("=F", "")
+        
+        # 1. Fetch 1H Execution & 4H HTF data
+        df = fetcher.get_forex_data(symbol=symbol, period="1mo", interval=config.TIMEFRAME)
+        htf_df = fetcher.get_forex_data(symbol=symbol, period="3mo", interval="4h")
+        
+        if df is not None and not df.empty:
+            # Summary Indicator Stats
+            ta.calculate_ema(df, period=20, col_name="EMA_20")
+            ta.calculate_ema(df, period=50, col_name="EMA_50")
+            ta.calculate_ema(df, period=200, col_name="EMA_200")
+            ta.calculate_rsi(df, period=14)
+            
+            curr_row = df.iloc[-1]
+            prev_row = df.iloc[-2]
+            price = float(curr_row['Close'])
+            change_pct = float(((price - prev_row['Close']) / prev_row['Close']) * 100)
+            rsi_val = float(curr_row['RSI']) if not pd.isna(curr_row['RSI']) else 50.0
+
+            # HTF Bias Context
+            htf_bias = "NEUTRAL"
+            if htf_df is not None and len(htf_df) >= 50:
+                ta.calculate_ema(htf_df, period=50, col_name="EMA_50")
+                ta.calculate_ema(htf_df, period=200, col_name="EMA_200")
+                htf_curr = htf_df.iloc[-1]
+                if htf_curr['Close'] > htf_curr['EMA_50'] and htf_curr['EMA_50'] > htf_curr['EMA_200']:
+                    htf_bias = "BULLISH"
+                elif htf_curr['Close'] < htf_curr['EMA_50'] and htf_curr['EMA_50'] < htf_curr['EMA_200']:
+                    htf_bias = "BEARISH"
+
+            # 2. Evaluate Strategy Signals & Pattern Detection
+            signals = engine.evaluate_symbol(symbol, df, htf_df=htf_df)
+            pair_chart_url = None
+
+            # Always generate a chart diagram for the pair
+            try:
+                # Use signal if present, else create analysis reference signal object
+                dummy_signal = signals[0] if signals else type('Signal', (), {
+                    'symbol': symbol,
+                    'direction': 'NEUTRAL',
+                    'price': price,
+                    'stop_loss': price * 0.995,
+                    'take_profit': price * 1.01,
+                    'reason': f"HTF Trend Bias: {htf_bias} | RSI: {round(rsi_val, 1)}",
+                    'pattern_info': None
+                })()
+
+                chart_path = ChartPlotter.plot_signal_chart(
+                    symbol, 
+                    df, 
+                    dummy_signal, 
+                    pattern_info=getattr(dummy_signal, 'pattern_info', None)
+                )
+                filename = os.path.basename(chart_path)
+                pair_chart_url = f"/charts/{filename}"
+                pair_diagrams[clean_symbol] = pair_chart_url
+            except Exception as e:
+                print(f"[WARN] Failed to plot chart diagram for {symbol}: {e}")
+
+            watchlist_data[clean_symbol] = {
+                "symbol": symbol,
+                "clean_symbol": clean_symbol,
+                "price": price,
+                "change_pct": round(change_pct, 2),
+                "rsi": round(rsi_val, 1),
+                "htf_bias": htf_bias,
+                "diagram_url": pair_chart_url,
+                "last_updated": datetime.now().isoformat()
+            }
+
+            for signal in signals:
+                signal.chart_path = getattr(signal, 'chart_path', None)
+                Notifier.notify(signal, image_path=signal.chart_path)
+
+                risk = abs(signal.price - signal.stop_loss)
+                reward = abs(signal.take_profit - signal.price)
+                rr_ratio = round(reward / (risk + 1e-10), 2)
+
+                sig_dict = {
+                    "symbol": symbol,
+                    "clean_symbol": clean_symbol,
+                    "direction": signal.direction,
+                    "price": round(signal.price, 5),
+                    "stop_loss": round(signal.stop_loss, 5),
+                    "take_profit": round(signal.take_profit, 5),
+                    "risk_reward": f"1:{rr_ratio}",
+                    "reason": signal.reason,
+                    "pattern": signal.pattern_info['pattern'] if signal.pattern_info else None,
+                    "timeframe": config.TIMEFRAME,
+                    "chart_url": pair_chart_url,
+                    "timestamp": datetime.now().isoformat()
+                }
+                new_signals.append(sig_dict)
+
+    STATE["signals"] = new_signals
+    STATE["watchlist_cache"] = watchlist_data
+    STATE["pair_diagrams"] = pair_diagrams
+    STATE["last_scan"] = datetime.now().isoformat()
+    STATE["scan_counter"] += 1
+    STATE["is_scanning"] = False
+    return new_signals
+
+
+# --- Background Async Loop ---
+async def periodic_scan_loop():
+    """Background task running market scans at configured intervals."""
+    print(f"[FASTAPI BACKGROUND WORKER] Started periodic scanner loop (Interval: {config.SCAN_INTERVAL_MINUTES} mins).")
+    while True:
+        try:
+            print(f"[{datetime.now().strftime('%H:%M:%S')}] Executing scheduled background scan...")
+            execute_market_scan()
+            await asyncio.sleep(config.SCAN_INTERVAL_MINUTES * 60)
+        except asyncio.CancelledError:
+            print("[FASTAPI BACKGROUND WORKER] Scanner task cancelled.")
+            break
+        except Exception as e:
+            print(f"[ERROR] Exception in background scan loop: {e}")
+            await asyncio.sleep(30)
+
+
+# --- Lifespan Context Manager ---
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    print("=== STARTING QUANT-FX UNIFIED FASTAPI BACKEND SERVER ===")
+    print("Performing initial market scan for all pairs...")
+    execute_market_scan()
+    
+    scanner_task = asyncio.create_task(periodic_scan_loop())
+    yield
+    scanner_task.cancel()
+    print("=== SHUTTING DOWN FASTAPI BACKEND SERVER ===")
+
+
+# --- Unified FastAPI Application Initialization ---
+app = FastAPI(
+    title="QUANT-FX | Automated Forex Technical Analysis & Pattern API",
+    description="Unified backend API serving real-time quotes, pattern diagrams for all Forex pairs, and opportunity signals.",
+    version="1.0.0",
+    lifespan=lifespan,
+    docs_url="/docs",
+    redoc_url="/redoc"
+)
+
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=["*"],
+    allow_credentials=True,
+    allow_methods=["*"],
+    allow_headers=["*"],
+)
+
+app.mount("/charts", StaticFiles(directory="charts"), name="charts")
+
+
+# --- API Routes ---
+@app.get("/api/status", response_model=SystemStatusModel, tags=["System Health"])
+def get_system_status():
+    return {
+        "status": "online",
+        "is_scanning": STATE["is_scanning"],
+        "last_scan": STATE["last_scan"],
+        "total_active_signals": len(STATE["signals"]),
+        "watchlist": [s.replace("=X", "").replace("=F", "") for s in config.WATCHLIST],
+        "timeframe": config.TIMEFRAME,
+        "scan_interval_minutes": config.SCAN_INTERVAL_MINUTES
+    }
+
+@app.get("/api/watchlist", response_model=List[WatchlistItemModel], tags=["Market Quotes"])
+def get_watchlist_quotes():
+    return list(STATE["watchlist_cache"].values())
+
+@app.get("/api/signals", response_model=List[SignalModel], tags=["Trading Signals"])
+def get_active_signals():
+    return STATE["signals"]
+
+@app.get("/api/chart-diagrams", tags=["Diagram Charts"])
+def get_all_chart_diagrams():
+    """Returns dictionary mapping clean symbol names to their generated chart diagram URLs."""
+    return STATE["pair_diagrams"]
+
+@app.get("/api/chart-data/{symbol_name}", tags=["Market Data"])
+def get_candlestick_data(symbol_name: str, interval: str = Query("1h")):
+    target_symbol = symbol_name
+    for s in config.WATCHLIST:
+        if symbol_name.upper() in s.upper():
+            target_symbol = s
+            break
+            
+    fetcher = DataFetcher()
+    ta = TechnicalAnalysisEngine()
+    
+    df = fetcher.get_forex_data(symbol=target_symbol, period="1mo", interval=interval)
+    if df is None or df.empty:
+        raise HTTPException(status_code=404, detail=f"Could not fetch market data for {symbol_name}")
+
+    ta.calculate_ema(df, period=20, col_name="EMA_20")
+    ta.calculate_ema(df, period=50, col_name="EMA_50")
+    ta.calculate_ema(df, period=200, col_name="EMA_200")
+    ta.calculate_rsi(df, period=14)
+    pivots = ta.detect_pivots(df, window=3)
+
+    candles = []
+    for idx, row in df.iterrows():
+        candles.append({
+            "time": idx.strftime("%Y-%m-%d %H:%M"),
+            "open": round(float(row['Open']), 5),
+            "high": round(float(row['High']), 5),
+            "low": round(float(row['Low']), 5),
+            "close": round(float(row['Close']), 5),
+            "ema20": round(float(row['EMA_20']), 5) if not pd.isna(row['EMA_20']) else None,
+            "ema50": round(float(row['EMA_50']), 5) if not pd.isna(row['EMA_50']) else None,
+            "ema200": round(float(row['EMA_200']), 5) if not pd.isna(row['EMA_200']) else None,
+            "rsi": round(float(row['RSI']), 1) if not pd.isna(row['RSI']) else None,
+        })
+
+    return {
+        "symbol": target_symbol,
+        "clean_symbol": symbol_name.upper(),
+        "timeframe": interval,
+        "candles": candles,
+        "pivots": pivots[-10:]
+    }
+
+@app.post("/api/scan", response_model=ScanResponseModel, tags=["Market Scan"])
+def trigger_market_scan():
+    signals = execute_market_scan()
+    return {
+        "status": "success",
+        "timestamp": datetime.now().isoformat(),
+        "total_signals": len(signals),
+        "signals": signals
+    }
+
+if __name__ == "__main__":
+    import uvicorn
+    uvicorn.run("api:app", host="0.0.0.0", port=8000, reload=True)

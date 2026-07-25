@@ -50,10 +50,6 @@ class TechnicalAnalysisEngine:
 
     @staticmethod
     def detect_pivots(df: pd.DataFrame, window: int = 3) -> list[dict]:
-        """
-        Find swing highs (peaks) and swing lows (troughs).
-        Returns a sorted list of pivot points with candle indices and prices.
-        """
         pivots = []
         n = len(df)
         if n < (2 * window + 1):
@@ -63,7 +59,6 @@ class TechnicalAnalysisEngine:
             high_val = df['High'].iloc[i]
             low_val = df['Low'].iloc[i]
             
-            # Swing High Peak
             is_high = True
             for j in range(i - window, i + window + 1):
                 if j != i and df['High'].iloc[j] >= high_val:
@@ -77,7 +72,6 @@ class TechnicalAnalysisEngine:
                     "price": high_val
                 })
 
-            # Swing Low Trough
             is_low = True
             for j in range(i - window, i + window + 1):
                 if j != i and df['Low'].iloc[j] <= low_val:
@@ -96,16 +90,10 @@ class TechnicalAnalysisEngine:
 
     @classmethod
     def detect_w_pattern(cls, df: pd.DataFrame, pivots: list[dict], tolerance: float = 0.0030) -> dict | None:
-        """
-        Detects Double Bottom ('W' Pattern): Low(L1) -> Peak(P1) -> Low(L2) -> Breakout.
-        """
         if len(pivots) < 3:
             return None
 
-        # Filter last 10 pivots
         recent_pivots = pivots[-10:]
-        
-        # Look for pattern sequence: LOW, HIGH, LOW
         for i in range(len(recent_pivots) - 2):
             p1 = recent_pivots[i]      # L1
             p2 = recent_pivots[i+1]    # P1 (Neckline Peak)
@@ -116,16 +104,16 @@ class TechnicalAnalysisEngine:
                 neckline = p2['price']
                 l2_price = p3['price']
                 
-                # Check if bottom lows are at similar levels (within tolerance %)
                 diff_ratio = abs(l1_price - l2_price) / l1_price
                 if diff_ratio <= tolerance:
-                    # Check current price behavior relative to neckline
                     curr_price = df['Close'].iloc[-1]
-                    # If current price is near or crossing neckline
                     if curr_price >= (neckline * 0.997):
                         pattern_height = neckline - min(l1_price, l2_price)
-                        sl = min(l1_price, l2_price) - (pattern_height * 0.2)
-                        tp = neckline + pattern_height
+                        sl = min(l1_price, l2_price) - (pattern_height * 0.1)
+                        if sl >= curr_price:
+                            sl = curr_price - (0.0020 if curr_price > 10 else 0.20)
+                        risk = curr_price - sl
+                        tp = curr_price + (2.0 * risk)
                         
                         return {
                             "pattern": "W-Pattern (Double Bottom)",
@@ -143,14 +131,10 @@ class TechnicalAnalysisEngine:
 
     @classmethod
     def detect_m_pattern(cls, df: pd.DataFrame, pivots: list[dict], tolerance: float = 0.0030) -> dict | None:
-        """
-        Detects Double Top ('M' Pattern): High(H1) -> Trough(T1) -> High(H2) -> Breakdown.
-        """
         if len(pivots) < 3:
             return None
 
         recent_pivots = pivots[-10:]
-        
         for i in range(len(recent_pivots) - 2):
             p1 = recent_pivots[i]      # H1
             p2 = recent_pivots[i+1]    # T1 (Neckline Trough)
@@ -166,8 +150,11 @@ class TechnicalAnalysisEngine:
                     curr_price = df['Close'].iloc[-1]
                     if curr_price <= (neckline * 1.003):
                         pattern_height = max(h1_price, h2_price) - neckline
-                        sl = max(h1_price, h2_price) + (pattern_height * 0.2)
-                        tp = neckline - pattern_height
+                        sl = max(h1_price, h2_price) + (pattern_height * 0.1)
+                        if sl <= curr_price:
+                            sl = curr_price + (0.0020 if curr_price > 10 else 0.20)
+                        risk = sl - curr_price
+                        tp = curr_price - (2.0 * risk)
                         
                         return {
                             "pattern": "M-Pattern (Double Top)",
@@ -182,6 +169,34 @@ class TechnicalAnalysisEngine:
                             "height": pattern_height
                         }
         return None
+
+    @staticmethod
+    def detect_rsi_divergence(df: pd.DataFrame, pivots: list[dict]) -> dict:
+        """Detects Bullish or Bearish RSI Divergence between price swing pivots and RSI values."""
+        if 'RSI' not in df.columns or len(pivots) < 4:
+            return {"bullish": False, "bearish": False}
+
+        low_pivots = [p for p in pivots if p['type'] == 'LOW'][-2:]
+        high_pivots = [p for p in pivots if p['type'] == 'HIGH'][-2:]
+
+        bullish_div = False
+        bearish_div = False
+
+        if len(low_pivots) == 2:
+            p1, p2 = low_pivots[0], low_pivots[1]
+            rsi1 = df['RSI'].iloc[p1['idx']]
+            rsi2 = df['RSI'].iloc[p2['idx']]
+            if p2['price'] < p1['price'] and rsi2 > rsi1:
+                bullish_div = True
+
+        if len(high_pivots) == 2:
+            p1, p2 = high_pivots[0], high_pivots[1]
+            rsi1 = df['RSI'].iloc[p1['idx']]
+            rsi2 = df['RSI'].iloc[p2['idx']]
+            if p2['price'] > p1['price'] and rsi2 < rsi1:
+                bearish_div = True
+
+        return {"bullish": bullish_div, "bearish": bearish_div}
 
     @staticmethod
     def detect_support_resistance(df: pd.DataFrame, window: int = 5) -> dict:

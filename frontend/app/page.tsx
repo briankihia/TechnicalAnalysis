@@ -23,7 +23,10 @@ import {
   TrendingUp,
   TrendingDown,
   Grid,
-  Square
+  Square,
+  AlertTriangle,
+  Layers,
+  Award
 } from "lucide-react";
 
 interface Watchitem {
@@ -37,6 +40,12 @@ interface Watchitem {
   last_updated: string;
 }
 
+interface Scenario {
+  name: string;
+  trigger: string;
+  action: string;
+}
+
 interface Signal {
   symbol: string;
   clean_symbol: string;
@@ -45,7 +54,11 @@ interface Signal {
   stop_loss: number;
   take_profit: number;
   risk_reward: string;
+  confluence_score?: string;
+  verdict?: string;
   reason: string;
+  timeframe_reasons?: Record<string, string>;
+  early_exit_scenarios?: Scenario[];
   pattern?: string;
   timeframe: string;
   chart_url?: string;
@@ -71,7 +84,7 @@ export default function Dashboard() {
   const [selectedSignal, setSelectedSignal] = useState<Signal | null>(null);
   const [isScanning, setIsScanning] = useState<boolean>(false);
   const [activeSignalFilter, setActiveSignalFilter] = useState<"ALL" | "BUY" | "SELL">("ALL");
-  const [selectedTimeframe, setSelectedTimeframe] = useState<string>("1h");
+  const [selectedTimeframe, setSelectedTimeframe] = useState<string>("15m");
   const [diagramViewMode, setDiagramViewMode] = useState<"single" | "grid">("single");
   const [isChartModalOpen, setIsChartModalOpen] = useState<boolean>(false);
   const [modalImageUrl, setModalImageUrl] = useState<string>("");
@@ -80,32 +93,36 @@ export default function Dashboard() {
 
   const fetchData = async () => {
     try {
-      const [statusRes, watchRes, sigRes, diagRes] = await Promise.all([
+      const results = await Promise.allSettled([
         fetch("/api/status", { cache: "no-store" }),
         fetch("/api/watchlist", { cache: "no-store" }),
         fetch("/api/signals", { cache: "no-store" }),
         fetch("/api/chart-diagrams", { cache: "no-store" })
       ]);
 
-      if (statusRes.ok) setStatus(await statusRes.json());
-      if (watchRes.ok) {
-        const wData: Watchitem[] = await watchRes.json();
+      const [statusRes, watchRes, sigRes, diagRes] = results;
+
+      if (statusRes.status === "fulfilled" && statusRes.value.ok) {
+        setStatus(await statusRes.value.json());
+      }
+      if (watchRes.status === "fulfilled" && watchRes.value.ok) {
+        const wData: Watchitem[] = await watchRes.value.json();
         setWatchlist(wData);
       }
-      if (sigRes.ok) {
-        const sgData: Signal[] = await sigRes.json();
+      if (sigRes.status === "fulfilled" && sigRes.value.ok) {
+        const sgData: Signal[] = await sigRes.value.json();
         setSignals(sgData);
         if (sgData.length > 0 && !selectedSignal) {
           setSelectedSignal(sgData[0]);
         }
       }
-      if (diagRes.ok) {
-        const dData = await diagRes.json();
+      if (diagRes.status === "fulfilled" && diagRes.value.ok) {
+        const dData = await diagRes.value.json();
         setPairDiagrams(dData);
       }
       setLastUpdatedTime(new Date().toLocaleTimeString());
     } catch (err) {
-      console.error("Failed to fetch dashboard data:", err);
+      console.warn("Transient fetch warning:", err);
     }
   };
 
@@ -119,13 +136,20 @@ export default function Dashboard() {
     setIsScanning(true);
     try {
       const res = await fetch("/api/scan", { method: "POST" });
-      if (res.ok) await fetchData();
+      if (res.ok) {
+        await fetchData();
+      }
     } catch (err) {
-      console.error("Scan failed:", err);
+      console.error("Scan error:", err);
     } finally {
       setIsScanning(false);
     }
   };
+
+  const filteredSignals = signals.filter(sig => {
+    if (activeSignalFilter === "ALL") return true;
+    return sig.direction === activeSignalFilter;
+  });
 
   const openModal = (url: string, title: string) => {
     setModalImageUrl(url);
@@ -133,68 +157,54 @@ export default function Dashboard() {
     setIsChartModalOpen(true);
   };
 
-  const filteredSignals = signals.filter((s) => {
-    if (activeSignalFilter === "BUY") return s.direction === "BUY";
-    if (activeSignalFilter === "SELL") return s.direction === "SELL";
-    return true;
-  });
-
   return (
-    <div className="min-h-screen bg-[#0b0e14] text-slate-100 flex flex-col lg:flex-row font-sans selection:bg-blue-500 selection:text-white">
-      {/* 1. Sleek Left Sidebar Navigation */}
-      <aside className="w-full lg:w-72 bg-[#131722] border-r border-slate-800/80 flex flex-col justify-between shrink-0 z-30">
-        <div>
-          {/* Brand Logo Header */}
-          <div className="p-6 border-b border-slate-800/80 flex items-center gap-3">
-            <div className="p-2.5 bg-gradient-to-br from-blue-500 to-indigo-600 rounded-xl text-white shadow-lg shadow-blue-500/25">
-              <Zap className="w-6 h-6 fill-current" />
+    <div className="flex h-screen bg-[#0b0e14] text-slate-200 font-sans antialiased overflow-hidden selection:bg-blue-600 selection:text-white">
+      
+      {/* ================= LEFT SIDEBAR NAVIGATION ================= */}
+      <aside className="w-64 bg-[#131722] border-r border-slate-800/80 flex flex-col justify-between p-4 z-20 shadow-2xl">
+        <div className="space-y-6">
+          
+          {/* Brand Header */}
+          <div className="flex items-center gap-3 px-2 py-1">
+            <div className="w-10 h-10 rounded-xl bg-gradient-to-tr from-blue-600 to-indigo-500 flex items-center justify-center shadow-lg shadow-blue-500/30 ring-1 ring-white/20">
+              <Zap className="w-5 h-5 text-white" />
             </div>
             <div>
-              <h1 className="text-lg font-bold tracking-tight text-white flex items-center gap-2">
-                QUANT-FX
-                <span className="text-[10px] px-2 py-0.5 rounded-full bg-blue-500/20 text-blue-400 border border-blue-500/30 font-semibold">
-                  PRO
-                </span>
+              <h1 className="font-black text-lg text-white tracking-wider flex items-center gap-1">
+                QUANT<span className="text-blue-500">-FX</span>
               </h1>
-              <p className="text-[11px] text-slate-400 font-medium">Forex Technical Intelligence</p>
+              <p className="text-[10px] text-slate-400 font-medium tracking-wide">4-TF DAY TRADING ENGINE</p>
             </div>
           </div>
 
-          {/* Navigation Links */}
-          <nav className="p-4 space-y-1.5">
-            <div className="px-3 py-2 text-[10px] font-bold text-slate-500 uppercase tracking-wider">
-              Main Dashboard
-            </div>
-
+          {/* Navigation Items */}
+          <nav className="space-y-1.5">
             <button
               onClick={() => setActiveNavTab("overview")}
-              className={`w-full flex items-center justify-between px-4 py-3 rounded-xl text-xs font-semibold transition-all cursor-pointer ${
+              className={`w-full flex items-center gap-3 px-3.5 py-3 rounded-xl font-semibold text-xs transition-all cursor-pointer ${
                 activeNavTab === "overview"
-                  ? "bg-blue-600 text-white shadow-lg shadow-blue-600/20"
-                  : "text-slate-400 hover:text-slate-200 hover:bg-slate-800/60"
+                  ? "bg-blue-600/15 text-blue-400 border border-blue-500/30 shadow-md shadow-blue-600/10"
+                  : "text-slate-400 hover:text-slate-200 hover:bg-slate-800/50"
               }`}
             >
-              <div className="flex items-center gap-3">
-                <LayoutDashboard className="w-4 h-4" />
-                <span>Overview & Analytics</span>
-              </div>
-              <ChevronRight className={`w-3.5 h-3.5 transition-transform ${activeNavTab === "overview" ? "rotate-90" : "opacity-40"}`} />
+              <LayoutDashboard className="w-4 h-4" />
+              <span>Overview & Analytics</span>
             </button>
 
             <button
               onClick={() => setActiveNavTab("signals")}
-              className={`w-full flex items-center justify-between px-4 py-3 rounded-xl text-xs font-semibold transition-all cursor-pointer ${
+              className={`w-full flex items-center justify-between px-3.5 py-3 rounded-xl font-semibold text-xs transition-all cursor-pointer ${
                 activeNavTab === "signals"
-                  ? "bg-blue-600 text-white shadow-lg shadow-blue-600/20"
-                  : "text-slate-400 hover:text-slate-200 hover:bg-slate-800/60"
+                  ? "bg-blue-600/15 text-blue-400 border border-blue-500/30 shadow-md shadow-blue-600/10"
+                  : "text-slate-400 hover:text-slate-200 hover:bg-slate-800/50"
               }`}
             >
               <div className="flex items-center gap-3">
                 <Target className="w-4 h-4" />
-                <span>Signal Opportunities</span>
+                <span>Day Trade Verdicts</span>
               </div>
               {signals.length > 0 && (
-                <span className="px-2 py-0.5 text-[10px] rounded-full bg-emerald-500/20 text-emerald-400 border border-emerald-500/30 font-bold">
+                <span className="bg-emerald-500/20 text-emerald-400 font-bold px-2 py-0.5 rounded-full text-[10px] border border-emerald-500/30">
                   {signals.length}
                 </span>
               )}
@@ -202,84 +212,71 @@ export default function Dashboard() {
 
             <button
               onClick={() => setActiveNavTab("charts")}
-              className={`w-full flex items-center justify-between px-4 py-3 rounded-xl text-xs font-semibold transition-all cursor-pointer ${
+              className={`w-full flex items-center gap-3 px-3.5 py-3 rounded-xl font-semibold text-xs transition-all cursor-pointer ${
                 activeNavTab === "charts"
-                  ? "bg-blue-600 text-white shadow-lg shadow-blue-600/20"
-                  : "text-slate-400 hover:text-slate-200 hover:bg-slate-800/60"
+                  ? "bg-blue-600/15 text-blue-400 border border-blue-500/30 shadow-md shadow-blue-600/10"
+                  : "text-slate-400 hover:text-slate-200 hover:bg-slate-800/50"
               }`}
             >
-              <div className="flex items-center gap-3">
-                <LineChart className="w-4 h-4" />
-                <span>Pattern Diagrams</span>
-              </div>
-              <span className="px-2 py-0.5 text-[10px] rounded-full bg-blue-500/20 text-blue-400 border border-blue-500/30 font-bold">
-                All Pairs
-              </span>
+              <LineChart className="w-4 h-4" />
+              <span>Pattern Diagrams</span>
             </button>
 
             <button
               onClick={() => setActiveNavTab("watchlist")}
-              className={`w-full flex items-center justify-between px-4 py-3 rounded-xl text-xs font-semibold transition-all cursor-pointer ${
+              className={`w-full flex items-center gap-3 px-3.5 py-3 rounded-xl font-semibold text-xs transition-all cursor-pointer ${
                 activeNavTab === "watchlist"
-                  ? "bg-blue-600 text-white shadow-lg shadow-blue-600/20"
-                  : "text-slate-400 hover:text-slate-200 hover:bg-slate-800/60"
+                  ? "bg-blue-600/15 text-blue-400 border border-blue-500/30 shadow-md shadow-blue-600/10"
+                  : "text-slate-400 hover:text-slate-200 hover:bg-slate-800/50"
               }`}
             >
-              <div className="flex items-center gap-3">
-                <Globe className="w-4 h-4" />
-                <span>Watchlist & 4H Bias</span>
-              </div>
-              <span className="text-[10px] text-slate-500 font-mono">{watchlist.length} Pairs</span>
+              <Globe className="w-4 h-4" />
+              <span>Watchlist & 4H Bias</span>
             </button>
-
-            <div className="pt-4 px-3 py-2 text-[10px] font-bold text-slate-500 uppercase tracking-wider">
-              System Control
-            </div>
 
             <button
               onClick={() => setActiveNavTab("settings")}
-              className={`w-full flex items-center justify-between px-4 py-3 rounded-xl text-xs font-semibold transition-all cursor-pointer ${
+              className={`w-full flex items-center gap-3 px-3.5 py-3 rounded-xl font-semibold text-xs transition-all cursor-pointer ${
                 activeNavTab === "settings"
-                  ? "bg-blue-600 text-white shadow-lg shadow-blue-600/20"
-                  : "text-slate-400 hover:text-slate-200 hover:bg-slate-800/60"
+                  ? "bg-blue-600/15 text-blue-400 border border-blue-500/30 shadow-md shadow-blue-600/10"
+                  : "text-slate-400 hover:text-slate-200 hover:bg-slate-800/50"
               }`}
             >
-              <div className="flex items-center gap-3">
-                <Sliders className="w-4 h-4" />
-                <span>Strategy Config</span>
-              </div>
+              <Sliders className="w-4 h-4" />
+              <span>Strategy Config</span>
             </button>
           </nav>
         </div>
 
-        {/* Sidebar Footer Status Card */}
-        <div className="p-4 border-t border-slate-800/80 bg-slate-900/40">
-          <div className="p-3.5 rounded-xl bg-slate-900/90 border border-slate-800 flex items-center justify-between">
-            <div className="flex items-center gap-2.5">
-              <div className={`w-2.5 h-2.5 rounded-full ${isScanning || status?.is_scanning ? "bg-amber-400 animate-ping" : "bg-emerald-400"}`} />
-              <div>
-                <p className="text-xs font-bold text-slate-200">Engine API</p>
-                <p className="text-[10px] text-slate-400 font-mono">{lastUpdatedTime || "Connecting..."}</p>
-              </div>
+        {/* Sidebar Footer */}
+        <div className="pt-4 border-t border-slate-800/80 space-y-3">
+          <div className="bg-slate-900/90 p-3 rounded-xl border border-slate-800 flex items-center justify-between">
+            <div className="flex items-center gap-2">
+              <span className="w-2 h-2 rounded-full bg-emerald-400 animate-pulse"></span>
+              <span className="text-[11px] font-semibold text-slate-300">Scanner Engine</span>
             </div>
-            <Zap className="w-4 h-4 text-blue-400 opacity-80" />
+            <span className="text-[10px] bg-slate-800 px-2 py-0.5 rounded font-mono text-slate-400">15M DayTrade</span>
+          </div>
+          <div className="text-[10px] text-slate-500 text-center font-mono">
+            Last Scan: {lastUpdatedTime || "Just now"}
           </div>
         </div>
       </aside>
 
-      {/* 2. Main Content Area */}
-      <div className="flex-1 flex flex-col min-w-0">
-        {/* Top Header */}
-        <header className="border-b border-slate-800/80 bg-[#131722]/80 backdrop-blur sticky top-0 z-20 px-6 py-4 flex flex-col sm:flex-row items-center justify-between gap-4">
+      {/* ================= MAIN CONTENT AREA ================= */}
+      <div className="flex-1 flex flex-col min-w-0 overflow-hidden bg-[#0b0e14]">
+        
+        {/* Top Header Bar */}
+        <header className="h-16 bg-[#131722]/80 backdrop-blur-md border-b border-slate-800/80 px-6 flex items-center justify-between shrink-0 z-10">
           <div>
-            <h2 className="text-lg font-bold text-white tracking-tight capitalize">
+            <h2 className="text-sm font-bold text-white uppercase tracking-wider">
               {activeNavTab === "overview" && "Dashboard Overview & Live Market Analytics"}
-              {activeNavTab === "signals" && "Live Signal Opportunities & Trade Setups"}
-              {activeNavTab === "charts" && "Forex Pair Pattern Shape Diagrams"}
+              {activeNavTab === "signals" && "4-Timeframe Day Trade Verdicts & Invalidation Rules"}
+              {activeNavTab === "charts" && "15M Forex Pair Pattern Shape Diagrams"}
               {activeNavTab === "watchlist" && "Forex Watchlist Quotes & 4H Trend Bias"}
               {activeNavTab === "settings" && "Technical Strategy & Engine Settings"}
             </h2>
-            <p className="text-xs text-slate-400">Real-Time Technical Scanner & Visual Diagram Engine</p>
+            <p className="text-xs text-slate-400">Day Trading Analysis Engine (15M Trigger + 1H/4H/1D Confluence)</p>
           </div>
 
           <div className="flex items-center gap-3">
@@ -305,7 +302,7 @@ export default function Dashboard() {
               className="flex items-center gap-2 px-4 py-2 bg-gradient-to-r from-blue-600 to-indigo-600 hover:from-blue-500 hover:to-indigo-500 active:scale-95 text-white font-semibold text-xs rounded-xl shadow-lg shadow-blue-600/25 border border-blue-400/30 transition-all disabled:opacity-50 cursor-pointer"
             >
               <RefreshCw className={`w-3.5 h-3.5 ${isScanning ? "animate-spin" : ""}`} />
-              <span>{isScanning ? "Scanning Market..." : "Scan Market Now"}</span>
+              <span>{isScanning ? "Scanning 4-TFs..." : "Scan 4-TFs Now"}</span>
             </button>
           </div>
         </header>
@@ -319,7 +316,7 @@ export default function Dashboard() {
               <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
                 <div className="p-5 rounded-2xl bg-[#131722] border border-slate-800/80 flex items-center justify-between shadow-lg">
                   <div>
-                    <p className="text-xs text-slate-400 font-medium">Total Active Signals</p>
+                    <p className="text-xs text-slate-400 font-medium">Total Day Trade Setups</p>
                     <h3 className="text-3xl font-extrabold text-white mt-1">{signals.length}</h3>
                   </div>
                   <div className="p-3 bg-blue-500/10 rounded-xl text-blue-400 border border-blue-500/20">
@@ -329,7 +326,7 @@ export default function Dashboard() {
 
                 <div className="p-5 rounded-2xl bg-[#131722] border border-slate-800/80 flex items-center justify-between shadow-lg">
                   <div>
-                    <p className="text-xs text-slate-400 font-medium">Buy / Sell Breakdown</p>
+                    <p className="text-xs text-slate-400 font-medium">Buy / Sell Confluence</p>
                     <div className="flex items-center gap-3 mt-1.5 font-bold text-sm">
                       <span className="text-emerald-400">🟢 {signals.filter(s => s.direction === 'BUY').length} Buy</span>
                       <span className="text-rose-400">🔴 {signals.filter(s => s.direction === 'SELL').length} Sell</span>
@@ -342,8 +339,8 @@ export default function Dashboard() {
 
                 <div className="p-5 rounded-2xl bg-[#131722] border border-slate-800/80 flex items-center justify-between shadow-lg">
                   <div>
-                    <p className="text-xs text-slate-400 font-medium">Watchlist Diagrams</p>
-                    <h3 className="text-3xl font-extrabold text-white mt-1">{Object.keys(pairDiagrams).length || watchlist.length} Pairs</h3>
+                    <p className="text-xs text-slate-400 font-medium">Monitored Pairs (15M TF)</p>
+                    <h3 className="text-3xl font-extrabold text-white mt-1">{watchlist.length} Pairs</h3>
                   </div>
                   <div className="p-3 bg-amber-500/10 rounded-xl text-amber-400 border border-amber-500/20">
                     <LineChart className="w-6 h-6" />
@@ -352,9 +349,9 @@ export default function Dashboard() {
 
                 <div className="p-5 rounded-2xl bg-[#131722] border border-slate-800/80 flex items-center justify-between shadow-lg">
                   <div>
-                    <p className="text-xs text-slate-400 font-medium">System Status</p>
+                    <p className="text-xs text-slate-400 font-medium">Engine Status</p>
                     <h3 className="text-sm font-bold text-emerald-400 mt-2 flex items-center gap-1.5">
-                      <CheckCircle2 className="w-4 h-4" /> Live Engine Online
+                      <CheckCircle2 className="w-4 h-4" /> 4-TF DayTrade Active
                     </h3>
                   </div>
                   <div className="p-3 bg-emerald-500/10 rounded-xl text-emerald-400 border border-emerald-500/20">
@@ -369,7 +366,7 @@ export default function Dashboard() {
                   <div className="bg-[#131722] p-5 rounded-2xl border border-slate-800/80 shadow-xl">
                     <div className="flex items-center justify-between mb-4">
                       <h3 className="text-xs font-bold uppercase tracking-wider text-slate-300 flex items-center gap-2">
-                        <Globe className="w-4 h-4 text-blue-400" /> Watchlist Overview & 4H Macro Bias
+                        <Globe className="w-4 h-4 text-blue-400" /> Watchlist & 4H Trend Bias
                       </h3>
                       <button onClick={() => setActiveNavTab("watchlist")} className="text-xs text-blue-400 hover:underline font-semibold">
                         View All
@@ -400,7 +397,7 @@ export default function Dashboard() {
                             </span>
                           </div>
                           <div className="mt-2 text-xs text-slate-400 flex justify-between border-t border-slate-800/80 pt-2">
-                            <span>RSI: <strong className="text-slate-200">{item.rsi}</strong></span>
+                            <span>15M RSI: <strong className="text-slate-200">{item.rsi}</strong></span>
                             <span className="text-blue-400 font-semibold flex items-center gap-1">
                               <Eye className="w-3 h-3" /> Diagram
                             </span>
@@ -415,7 +412,7 @@ export default function Dashboard() {
                   <div className="bg-[#131722] p-5 rounded-2xl border border-slate-800/80 shadow-xl">
                     <div className="flex items-center justify-between mb-4">
                       <h3 className="text-xs font-bold uppercase tracking-wider text-slate-300 flex items-center gap-2">
-                        <Target className="w-4 h-4 text-emerald-400" /> Recent Opportunity Signals
+                        <Award className="w-4 h-4 text-amber-400" /> High-Confluence Day Trade Verdicts
                       </h3>
                       <button onClick={() => setActiveNavTab("signals")} className="text-xs text-blue-400 hover:underline font-semibold">
                         Explore All
@@ -435,7 +432,7 @@ export default function Dashboard() {
                             onClick={() => { 
                               setSelectedPair(sig.clean_symbol); 
                               setSelectedSignal(sig); 
-                              setActiveNavTab("charts"); 
+                              setActiveNavTab("signals"); 
                             }}
                             className="p-3.5 rounded-xl bg-slate-900/90 border border-slate-800 hover:border-blue-500/60 transition cursor-pointer"
                           >
@@ -443,16 +440,14 @@ export default function Dashboard() {
                               <span className={`px-2 py-0.5 rounded font-bold text-xs ${sig.direction === 'BUY' ? 'bg-emerald-500/20 text-emerald-400' : 'bg-rose-500/20 text-rose-400'}`}>
                                 {sig.direction === 'BUY' ? '🟢 BUY' : '🔴 SELL'} {sig.clean_symbol}
                               </span>
-                              {sig.pattern && (
-                                <span className="text-[10px] px-2 py-0.5 rounded bg-amber-500/10 text-amber-400 font-semibold border border-amber-500/20">
-                                  {sig.pattern}
-                                </span>
-                              )}
+                              <span className="text-[10px] px-2 py-0.5 rounded bg-blue-500/10 text-blue-400 font-bold border border-blue-500/20">
+                                {sig.confluence_score || "Grade A+"}
+                              </span>
                             </div>
-                            <p className="text-xs text-slate-300 mt-2 font-medium line-clamp-1">{sig.reason}</p>
+                            <p className="text-xs text-slate-200 mt-2 font-semibold line-clamp-1">{sig.verdict || sig.reason}</p>
                             <div className="mt-2 text-[11px] text-slate-400 flex justify-between font-mono">
                               <span>Entry: <strong>{sig.price.toFixed(5)}</strong></span>
-                              <span>R:R: <strong className="text-white">{sig.risk_reward}</strong></span>
+                              <span>R:R: <strong className="text-emerald-400">{sig.risk_reward}</strong></span>
                             </div>
                           </div>
                         ))}
@@ -464,13 +459,13 @@ export default function Dashboard() {
             </div>
           )}
 
-          {/* ================= TAB 2: SIGNALS ================= */}
+          {/* ================= TAB 2: DAY TRADE VERDICTS & 4-TF ANALYSIS ================= */}
           {activeNavTab === "signals" && (
             <div className="space-y-6">
               <div className="flex items-center justify-between bg-[#131722] p-4 rounded-2xl border border-slate-800/80">
                 <div className="flex items-center gap-2">
                   <Target className="w-5 h-5 text-emerald-400" />
-                  <h3 className="font-bold text-white text-base">Active Opportunity Signals ({filteredSignals.length})</h3>
+                  <h3 className="font-bold text-white text-base">4-Timeframe Day Trade Verdicts & Setups ({filteredSignals.length})</h3>
                 </div>
 
                 <div className="flex bg-slate-900 p-1 rounded-xl border border-slate-800 text-xs font-semibold">
@@ -498,62 +493,111 @@ export default function Dashboard() {
               {filteredSignals.length === 0 ? (
                 <div className="p-16 text-center bg-[#131722] rounded-2xl border border-slate-800/80">
                   <ShieldAlert className="w-12 h-12 text-slate-600 mx-auto mb-3" />
-                  <h4 className="text-base font-bold text-slate-200">No active signals found for this filter.</h4>
-                  <p className="text-xs text-slate-500 mt-1">Click "Scan Market Now" to analyze live market candles.</p>
+                  <h4 className="text-base font-bold text-slate-200">No active day trade setups found for this filter.</h4>
+                  <p className="text-xs text-slate-500 mt-1">Click "Scan 4-TFs Now" to execute multi-timeframe analysis.</p>
                 </div>
               ) : (
-                <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
+                <div className="space-y-6">
                   {filteredSignals.map((sig, idx) => {
                     const isBuy = sig.direction === "BUY";
 
                     return (
                       <div
                         key={idx}
-                        className="p-5 rounded-2xl bg-[#131722] border border-slate-800/80 hover:border-blue-500/60 transition-all flex flex-col justify-between shadow-xl"
+                        className="p-6 rounded-2xl bg-[#131722] border border-slate-800/80 hover:border-blue-500/60 transition-all space-y-5 shadow-2xl"
                       >
-                        <div>
-                          <div className="flex items-center justify-between">
-                            <span className={`px-3 py-1 rounded-xl font-bold text-xs ${isBuy ? "bg-emerald-500/20 text-emerald-400 border border-emerald-500/30" : "bg-rose-500/20 text-rose-400 border border-rose-500/30"}`}>
+                        {/* Verdict Header Banner */}
+                        <div className="flex flex-col md:flex-row md:items-center justify-between gap-4 p-4 rounded-xl bg-slate-900/90 border border-slate-800">
+                          <div className="flex items-center gap-3">
+                            <span className={`px-3.5 py-1.5 rounded-xl font-extrabold text-sm ${isBuy ? "bg-emerald-500/20 text-emerald-400 border border-emerald-500/40" : "bg-rose-500/20 text-rose-400 border border-rose-500/40"}`}>
                               {isBuy ? "🟢 BUY" : "🔴 SELL"} {sig.clean_symbol}
                             </span>
-                            {sig.pattern && (
-                              <span className="text-xs px-2.5 py-0.5 rounded-full bg-amber-500/15 text-amber-400 border border-amber-500/30 font-semibold">
-                                {sig.pattern}
-                              </span>
-                            )}
+                            <div>
+                              <div className="flex items-center gap-2">
+                                <span className="text-xs font-bold text-amber-400 bg-amber-500/10 px-2.5 py-0.5 rounded-full border border-amber-500/20">
+                                  {sig.confluence_score || "Grade A+"}
+                                </span>
+                                <span className="text-xs text-slate-400 font-mono">15M Execution TF</span>
+                              </div>
+                              <h4 className="text-sm font-extrabold text-white mt-1">{sig.verdict || sig.reason}</h4>
+                            </div>
                           </div>
 
-                          <p className="text-xs text-slate-300 mt-3 font-medium">{sig.reason}</p>
-
-                          <div className="grid grid-cols-3 gap-2 mt-4 pt-3 border-t border-slate-800/80 text-xs">
-                            <div>
-                              <span className="text-slate-500 block text-[10px]">ENTRY</span>
-                              <span className="font-mono font-bold text-slate-100">{sig.price.toFixed(5)}</span>
+                          <div className="flex items-center gap-4 border-t md:border-t-0 pt-3 md:pt-0 border-slate-800">
+                            <div className="text-right">
+                              <span className="text-[10px] text-slate-500 block uppercase font-medium">Risk/Reward</span>
+                              <span className="text-sm font-bold font-mono text-emerald-400">{sig.risk_reward}</span>
                             </div>
-                            <div>
-                              <span className="text-slate-500 block text-[10px]">STOP LOSS</span>
-                              <span className="font-mono font-bold text-rose-400">{sig.stop_loss.toFixed(5)}</span>
-                            </div>
-                            <div>
-                              <span className="text-slate-500 block text-[10px]">TAKE PROFIT</span>
-                              <span className="font-mono font-bold text-emerald-400">{sig.take_profit.toFixed(5)}</span>
-                            </div>
+                            <button
+                              onClick={() => { 
+                                setSelectedPair(sig.clean_symbol); 
+                                setSelectedSignal(sig); 
+                                setActiveNavTab("charts"); 
+                              }}
+                              className="px-4 py-2 bg-blue-600 hover:bg-blue-500 text-white font-bold text-xs rounded-xl shadow-lg shadow-blue-600/25 transition cursor-pointer flex items-center gap-1.5"
+                            >
+                              <Eye className="w-3.5 h-3.5" /> View Diagram
+                            </button>
                           </div>
                         </div>
 
-                        <div className="mt-4 pt-3 border-t border-slate-800/80 flex items-center justify-between">
-                          <span className="text-xs text-slate-400">Risk/Reward: <strong className="text-white font-mono">{sig.risk_reward}</strong></span>
-                          <button
-                            onClick={() => { 
-                              setSelectedPair(sig.clean_symbol); 
-                              setSelectedSignal(sig); 
-                              setActiveNavTab("charts"); 
-                            }}
-                            className="flex items-center gap-1.5 text-xs text-blue-400 font-bold hover:underline cursor-pointer"
-                          >
-                            <Eye className="w-3.5 h-3.5" /> View Diagram
-                          </button>
+                        {/* Trade Parameters Grid */}
+                        <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 bg-slate-900/50 p-4 rounded-xl border border-slate-800/80 text-xs">
+                          <div>
+                            <span className="text-slate-400 block text-[10px] font-semibold">ENTRY PRICE</span>
+                            <span className="font-mono font-bold text-white text-sm">{sig.price.toFixed(5)}</span>
+                          </div>
+                          <div>
+                            <span className="text-slate-400 block text-[10px] font-semibold">STOP LOSS (SL)</span>
+                            <span className="font-mono font-bold text-rose-400 text-sm">{sig.stop_loss.toFixed(5)}</span>
+                          </div>
+                          <div>
+                            <span className="text-slate-400 block text-[10px] font-semibold">TAKE PROFIT (TP)</span>
+                            <span className="font-mono font-bold text-emerald-400 text-sm">{sig.take_profit.toFixed(5)}</span>
+                          </div>
+                          <div>
+                            <span className="text-slate-400 block text-[10px] font-semibold">PATTERN TRIGGER</span>
+                            <span className="font-bold text-amber-400 text-xs">{sig.pattern || "Candlestick Breakout"}</span>
+                          </div>
                         </div>
+
+                        {/* 4-Timeframe Breakdown Grid */}
+                        {sig.timeframe_reasons && Object.keys(sig.timeframe_reasons).length > 0 && (
+                          <div>
+                            <h5 className="text-xs font-bold text-slate-300 uppercase tracking-wider mb-3 flex items-center gap-2">
+                              <Layers className="w-4 h-4 text-blue-400" /> 4-Timeframe Analysis Breakdown
+                            </h5>
+                            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+                              {Object.entries(sig.timeframe_reasons).map(([tf, text]) => (
+                                <div key={tf} className="p-3.5 rounded-xl bg-slate-900/80 border border-slate-800/80">
+                                  <div className="flex items-center justify-between mb-1.5">
+                                    <span className="text-xs font-bold text-blue-400 bg-blue-500/10 px-2 py-0.5 rounded border border-blue-500/20">{tf}</span>
+                                    <span className="text-[10px] text-slate-500 font-mono">Timeframe</span>
+                                  </div>
+                                  <p className="text-xs text-slate-300 font-medium leading-snug">{text}</p>
+                                </div>
+                              ))}
+                            </div>
+                          </div>
+                        )}
+
+                        {/* Early Exit & Risk Invalidation Scenarios Panel */}
+                        {sig.early_exit_scenarios && sig.early_exit_scenarios.length > 0 && (
+                          <div className="p-4 rounded-xl bg-amber-500/5 border border-amber-500/20 space-y-3">
+                            <h5 className="text-xs font-bold text-amber-400 uppercase tracking-wider flex items-center gap-2">
+                              <AlertTriangle className="w-4 h-4 text-amber-400" /> ⚠️ Invalidation & Early Exit Scenarios (What-If Rules)
+                            </h5>
+                            <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                              {sig.early_exit_scenarios.map((sc, sIdx) => (
+                                <div key={sIdx} className="p-3 rounded-lg bg-slate-900/90 border border-slate-800/80 text-xs">
+                                  <span className="font-bold text-slate-200 block mb-1">{sc.name}</span>
+                                  <p className="text-slate-400 text-[11px]"><strong>Trigger:</strong> {sc.trigger}</p>
+                                  <p className="text-emerald-400 text-[11px] mt-1"><strong>Action:</strong> {sc.action}</p>
+                                </div>
+                              ))}
+                            </div>
+                          </div>
+                        )}
                       </div>
                     );
                   })}
@@ -572,7 +616,6 @@ export default function Dashboard() {
                   <span className="font-bold text-white text-sm">Select Forex Pair Diagram:</span>
                 </div>
 
-                {/* Pair Selector Buttons */}
                 <div className="flex flex-wrap items-center gap-2">
                   {watchlist.map((item) => {
                     const isSelected = selectedPair === item.clean_symbol;
@@ -592,107 +635,120 @@ export default function Dashboard() {
                   })}
                 </div>
 
-                {/* View Mode Toggle */}
                 <div className="flex bg-slate-900 p-1 rounded-xl border border-slate-800">
                   <button
                     onClick={() => setDiagramViewMode("single")}
-                    className={`p-1.5 rounded-lg text-xs transition cursor-pointer ${diagramViewMode === "single" ? "bg-blue-600 text-white" : "text-slate-400 hover:text-white"}`}
-                    title="Single Pair Focus"
+                    className={`p-1.5 rounded-lg transition cursor-pointer ${diagramViewMode === "single" ? "bg-blue-600 text-white" : "text-slate-400 hover:text-white"}`}
+                    title="Single View"
                   >
                     <Square className="w-4 h-4" />
                   </button>
                   <button
                     onClick={() => setDiagramViewMode("grid")}
-                    className={`p-1.5 rounded-lg text-xs transition cursor-pointer ${diagramViewMode === "grid" ? "bg-blue-600 text-white" : "text-slate-400 hover:text-white"}`}
-                    title="View All Diagrams Grid"
+                    className={`p-1.5 rounded-lg transition cursor-pointer ${diagramViewMode === "grid" ? "bg-blue-600 text-white" : "text-slate-400 hover:text-white"}`}
+                    title="Grid View"
                   >
                     <Grid className="w-4 h-4" />
                   </button>
                 </div>
               </div>
 
-              {/* SINGLE DIAGRAM FOCUS VIEW */}
+              {/* View Mode: Single Pair Focus */}
               {diagramViewMode === "single" && (
-                <div className="bg-[#131722] p-5 rounded-2xl border border-slate-800/80 shadow-xl space-y-4">
-                  <div className="flex items-center justify-between border-b border-slate-800 pb-3">
+                <div className="bg-[#131722] p-6 rounded-2xl border border-slate-800/80 space-y-4 shadow-2xl">
+                  <div className="flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4 border-b border-slate-800/80 pb-4">
                     <div>
-                      <h3 className="font-bold text-white text-base">
-                        {selectedPair} Pattern Shape Diagram & Risk Projection
+                      <h3 className="text-xl font-extrabold text-white flex items-center gap-3">
+                        <span>{selectedPair} Pattern Diagram</span>
+                        <span className="text-xs bg-blue-500/10 text-blue-400 px-2.5 py-1 rounded-lg border border-blue-500/20 font-mono font-semibold">
+                          15M Execution Chart
+                        </span>
                       </h3>
-                      <p className="text-xs text-slate-400">
-                        {watchlist.find(w => w.clean_symbol === selectedPair)?.htf_bias} 4H Trend Bias • RSI: {watchlist.find(w => w.clean_symbol === selectedPair)?.rsi}
-                      </p>
+                      <p className="text-xs text-slate-400 mt-1">TradingView Style Chart Overlay with Neckline and SL/TP Risk Zones</p>
                     </div>
 
-                    <button
-                      onClick={() => {
-                        const diagramUrl = pairDiagrams[selectedPair] || watchlist.find(w => w.clean_symbol === selectedPair)?.diagram_url;
-                        if (diagramUrl) openModal(diagramUrl, `${selectedPair} Pattern Shape Diagram`);
-                      }}
-                      className="flex items-center gap-2 px-3 py-1.5 bg-slate-800 hover:bg-slate-700 text-slate-200 text-xs font-semibold rounded-xl transition cursor-pointer"
-                    >
-                      <Maximize2 className="w-3.5 h-3.5" /> Fullscreen Diagram
-                    </button>
+                    {pairDiagrams[selectedPair] && (
+                      <button
+                        onClick={() => openModal(pairDiagrams[selectedPair], `${selectedPair} Pattern Chart`)}
+                        className="flex items-center gap-2 px-4 py-2 bg-slate-900 hover:bg-slate-800 text-white font-bold text-xs rounded-xl border border-slate-700 transition cursor-pointer"
+                      >
+                        <Maximize2 className="w-3.5 h-3.5" /> Fullscreen View
+                      </button>
+                    )}
                   </div>
 
-                  {pairDiagrams[selectedPair] || watchlist.find(w => w.clean_symbol === selectedPair)?.diagram_url ? (
-                    <div 
-                      className="rounded-2xl overflow-hidden border border-slate-800 bg-[#0b0e14] shadow-2xl relative group cursor-pointer"
-                      onClick={() => {
-                        const diagramUrl = pairDiagrams[selectedPair] || watchlist.find(w => w.clean_symbol === selectedPair)?.diagram_url;
-                        if (diagramUrl) openModal(diagramUrl, `${selectedPair} Pattern Shape Diagram`);
-                      }}
-                    >
+                  {/* Chart Render Container */}
+                  <div className="relative w-full aspect-[16/9] min-h-[400px] bg-slate-950 rounded-xl overflow-hidden border border-slate-800/80 flex items-center justify-center">
+                    {pairDiagrams[selectedPair] ? (
                       <img
-                        src={pairDiagrams[selectedPair] || watchlist.find(w => w.clean_symbol === selectedPair)?.diagram_url}
-                        alt={`${selectedPair} Pattern Diagram`}
-                        className="w-full h-auto object-contain max-h-[640px] mx-auto"
+                        src={pairDiagrams[selectedPair]}
+                        alt={`${selectedPair} Pattern Chart`}
+                        className="w-full h-full object-contain"
+                        onError={(e) => {
+                          const target = e.currentTarget;
+                          if (!target.src.includes("http://localhost:8000")) {
+                            target.src = `http://localhost:8000${pairDiagrams[selectedPair]}`;
+                          }
+                        }}
                       />
-                      <div className="absolute top-4 right-4 opacity-0 group-hover:opacity-100 transition bg-slate-900/90 text-white text-xs px-3 py-1.5 rounded-xl border border-slate-700 flex items-center gap-2">
-                        <Maximize2 className="w-3.5 h-3.5" /> Click to Expand
+                    ) : (
+                      <div className="text-center p-8">
+                        <Activity className="w-10 h-10 text-slate-600 mx-auto mb-3 animate-pulse" />
+                        <p className="text-sm font-bold text-slate-300">Generating 15M chart diagram for {selectedPair}...</p>
+                        <p className="text-xs text-slate-500 mt-1">Click "Scan 4-TFs Now" to update chart diagrams.</p>
                       </div>
-                    </div>
-                  ) : (
-                    <div className="p-20 text-center text-slate-500 bg-slate-900/50 rounded-xl">
-                      Generating pattern diagram for {selectedPair}...
-                    </div>
-                  )}
+                    )}
+                  </div>
                 </div>
               )}
 
-              {/* ALL PAIRS GRID VIEW */}
+              {/* View Mode: All Pairs Grid */}
               {diagramViewMode === "grid" && (
-                <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
+                <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
                   {watchlist.map((item) => {
-                    const diagramUrl = pairDiagrams[item.clean_symbol] || item.diagram_url;
+                    const symbolKey = item.clean_symbol;
+                    const diagramUrl = pairDiagrams[symbolKey];
+
                     return (
-                      <div key={item.symbol} className="bg-[#131722] p-4 rounded-2xl border border-slate-800/80 shadow-xl space-y-3">
+                      <div
+                        key={item.symbol}
+                        className="bg-[#131722] p-4 rounded-2xl border border-slate-800/80 space-y-3 hover:border-blue-500/60 transition shadow-xl"
+                      >
                         <div className="flex items-center justify-between">
-                          <span className="font-bold text-white text-sm">{item.clean_symbol}</span>
-                          <span className={`text-xs px-2 py-0.5 rounded font-bold ${
-                            item.htf_bias === 'BULLISH' ? 'bg-emerald-500/20 text-emerald-400 border border-emerald-500/30' :
-                            item.htf_bias === 'BEARISH' ? 'bg-rose-500/20 text-rose-400 border border-rose-500/30' : 'bg-slate-700/50 text-slate-300'
+                          <span className="font-extrabold text-sm text-white">{symbolKey}</span>
+                          <span className={`text-[10px] px-2 py-0.5 rounded font-bold ${
+                            item.htf_bias === 'BULLISH' ? 'bg-emerald-500/20 text-emerald-400' :
+                            item.htf_bias === 'BEARISH' ? 'bg-rose-500/20 text-rose-400' : 'bg-slate-800 text-slate-300'
                           }`}>
                             {item.htf_bias}
                           </span>
                         </div>
 
-                        {diagramUrl ? (
-                          <div 
-                            className="rounded-xl overflow-hidden border border-slate-800 bg-[#0b0e14] cursor-pointer"
-                            onClick={() => openModal(diagramUrl, `${item.clean_symbol} Pattern Diagram`)}
-                          >
-                            <img
-                              src={diagramUrl}
-                              alt={`${item.clean_symbol} Diagram`}
-                              className="w-full h-auto object-contain max-h-[380px] mx-auto hover:scale-105 transition"
-                            />
-                          </div>
-                        ) : (
-                          <div className="p-12 text-center text-slate-500 bg-slate-900/50 rounded-xl text-xs">
-                            Diagram loading for {item.clean_symbol}...
-                          </div>
-                        )}
+                        <div 
+                          onClick={() => diagramUrl && openModal(diagramUrl, `${symbolKey} Pattern Diagram`)}
+                          className="relative aspect-[16/10] bg-slate-950 rounded-xl overflow-hidden border border-slate-800 cursor-pointer group flex items-center justify-center"
+                        >
+                          {diagramUrl ? (
+                            <>
+                              <img 
+                                src={diagramUrl} 
+                                alt={symbolKey} 
+                                className="w-full h-full object-cover group-hover:scale-105 transition duration-300" 
+                                onError={(e) => {
+                                  const target = e.currentTarget;
+                                  if (!target.src.includes("http://localhost:8000")) {
+                                    target.src = `http://localhost:8000${diagramUrl}`;
+                                  }
+                                }}
+                              />
+                              <div className="absolute inset-0 bg-slate-950/40 opacity-0 group-hover:opacity-100 transition flex items-center justify-center text-xs font-bold text-white gap-2">
+                                <Maximize2 className="w-4 h-4" /> Expand Chart
+                              </div>
+                            </>
+                          ) : (
+                            <span className="text-xs text-slate-500 font-medium">Generating Diagram...</span>
+                          )}
+                        </div>
                       </div>
                     );
                   })}
@@ -701,96 +757,104 @@ export default function Dashboard() {
             </div>
           )}
 
-          {/* ================= TAB 4: WATCHLIST ================= */}
+          {/* ================= TAB 4: WATCHLIST & 4H TREND BIAS ================= */}
           {activeNavTab === "watchlist" && (
             <div className="space-y-6">
-              <div className="flex items-center justify-between bg-[#131722] p-4 rounded-2xl border border-slate-800/80">
-                <div className="flex items-center gap-2">
-                  <Globe className="w-5 h-5 text-blue-400" />
-                  <h3 className="font-bold text-white text-base">Watchlist Quotes & Higher Timeframe Bias</h3>
-                </div>
-                <span className="text-xs text-slate-400 font-mono">Synced from Python Market Fetcher</span>
-              </div>
-
-              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
-                {watchlist.map((item) => (
-                  <div key={item.symbol} className="p-5 rounded-2xl bg-[#131722] border border-slate-800/80 hover:border-blue-500/50 transition">
-                    <div className="flex justify-between items-center">
-                      <span className="font-bold text-lg text-white">{item.clean_symbol}</span>
-                      <span className={`text-xs px-2.5 py-1 rounded-lg font-bold ${
-                        item.htf_bias === 'BULLISH' ? 'bg-emerald-500/20 text-emerald-400 border border-emerald-500/30' :
-                        item.htf_bias === 'BEARISH' ? 'bg-rose-500/20 text-rose-400 border border-rose-500/30' : 'bg-slate-700/50 text-slate-300'
-                      }`}>
-                        {item.htf_bias}
-                      </span>
-                    </div>
-
-                    <div className="mt-4 flex items-baseline justify-between">
-                      <span className="text-2xl font-extrabold font-mono text-slate-100">{item.price.toFixed(5)}</span>
-                      <span className={`text-sm font-bold flex items-center ${item.change_pct >= 0 ? "text-emerald-400" : "text-rose-400"}`}>
-                        {item.change_pct >= 0 ? <ArrowUpRight className="w-4 h-4" /> : <ArrowDownRight className="w-4 h-4" />}
-                        {item.change_pct}%
-                      </span>
-                    </div>
-
-                    <div className="mt-4 pt-3 border-t border-slate-800/80 text-xs text-slate-400 flex justify-between">
-                      <span>RSI Gauge: <strong className="text-white">{item.rsi}</strong></span>
-                      <button
-                        onClick={() => { setSelectedPair(item.clean_symbol); setActiveNavTab("charts"); }}
-                        className="text-blue-400 font-semibold hover:underline flex items-center gap-1"
-                      >
-                        <Eye className="w-3.5 h-3.5" /> View Diagram
-                      </button>
-                    </div>
+              <div className="bg-[#131722] p-6 rounded-2xl border border-slate-800/80 shadow-2xl">
+                <div className="flex items-center justify-between mb-6">
+                  <div>
+                    <h3 className="text-lg font-extrabold text-white">Forex Market Watchlist & Multi-Timeframe Bias</h3>
+                    <p className="text-xs text-slate-400">Live quotes, 24h performance, RSI momentum, and 4H trend structure</p>
                   </div>
-                ))}
+                </div>
+
+                <div className="overflow-x-auto">
+                  <table className="w-full text-left border-collapse">
+                    <thead>
+                      <tr className="border-b border-slate-800 text-[11px] font-bold uppercase text-slate-400 tracking-wider">
+                        <th className="py-3 px-4">Forex Pair</th>
+                        <th className="py-3 px-4">Current Price</th>
+                        <th className="py-3 px-4">24h Change</th>
+                        <th className="py-3 px-4">15M RSI</th>
+                        <th className="py-3 px-4">4H Trend Bias</th>
+                        <th className="py-3 px-4 text-right">Diagram Chart</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-slate-800/60 text-xs font-medium">
+                      {watchlist.map((item) => (
+                        <tr key={item.symbol} className="hover:bg-slate-900/50 transition">
+                          <td className="py-4 px-4 font-bold text-white text-sm">{item.clean_symbol}</td>
+                          <td className="py-4 px-4 font-mono font-bold text-slate-100">{item.price.toFixed(5)}</td>
+                          <td className="py-4 px-4">
+                            <span className={`font-bold inline-flex items-center gap-1 ${item.change_pct >= 0 ? "text-emerald-400" : "text-rose-400"}`}>
+                              {item.change_pct >= 0 ? <ArrowUpRight className="w-3.5 h-3.5" /> : <ArrowDownRight className="w-3.5 h-3.5" />}
+                              {item.change_pct}%
+                            </span>
+                          </td>
+                          <td className="py-4 px-4 font-mono">{item.rsi}</td>
+                          <td className="py-4 px-4">
+                            <span className={`px-2.5 py-1 rounded-lg font-bold text-[11px] ${
+                              item.htf_bias === 'BULLISH' ? 'bg-emerald-500/20 text-emerald-400 border border-emerald-500/30' :
+                              item.htf_bias === 'BEARISH' ? 'bg-rose-500/20 text-rose-400 border border-rose-500/30' : 'bg-slate-800 text-slate-300'
+                            }`}>
+                              {item.htf_bias}
+                            </span>
+                          </td>
+                          <td className="py-4 px-4 text-right">
+                            <button
+                              onClick={() => { setSelectedPair(item.clean_symbol); setActiveNavTab("charts"); }}
+                              className="px-3 py-1.5 bg-slate-900 hover:bg-slate-800 text-blue-400 font-bold rounded-lg border border-slate-700 text-xs transition cursor-pointer inline-flex items-center gap-1.5"
+                            >
+                              <Eye className="w-3.5 h-3.5" /> View Diagram
+                            </button>
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
               </div>
             </div>
           )}
 
-          {/* ================= TAB 5: SETTINGS ================= */}
+          {/* ================= TAB 5: STRATEGY SETTINGS ================= */}
           {activeNavTab === "settings" && (
-            <div className="space-y-6">
-              <div className="bg-[#131722] p-6 rounded-2xl border border-slate-800/80 shadow-xl max-w-3xl space-y-6">
-                <div className="flex items-center gap-3 border-b border-slate-800 pb-4">
-                  <Sliders className="w-6 h-6 text-blue-400" />
-                  <div>
-                    <h3 className="font-bold text-white text-base">Strategy & Engine Configuration</h3>
-                    <p className="text-xs text-slate-400 font-medium">Engine parameters configured in config.py</p>
-                  </div>
+            <div className="space-y-6 max-w-4xl">
+              <div className="bg-[#131722] p-6 rounded-2xl border border-slate-800/80 space-y-6 shadow-2xl">
+                <div>
+                  <h3 className="text-lg font-extrabold text-white">Strategy Engine Configuration</h3>
+                  <p className="text-xs text-slate-400">Technical indicator parameters, execution timeframe, and alert webhooks</p>
                 </div>
 
-                <div className="space-y-4 text-xs">
-                  <div className="p-4 rounded-xl bg-slate-900/80 border border-slate-800 flex justify-between items-center">
+                <div className="space-y-4">
+                  <div className="p-4 rounded-xl bg-slate-900/80 border border-slate-800 flex items-center justify-between">
                     <div>
-                      <span className="font-bold text-white block">Active Watchlist Pairs</span>
-                      <span className="text-slate-400">Forex symbols scanned on every interval</span>
+                      <h4 className="text-xs font-bold text-white">Execution Timeframe</h4>
+                      <p className="text-[11px] text-slate-400">Primary timeframe used for day trading signal triggers and chart diagrams</p>
                     </div>
-                    <span className="font-mono text-blue-400 font-semibold">EURUSD, GBPUSD, USDJPY, AUDUSD, USDCAD, Gold</span>
+                    <span className="font-mono font-bold text-xs text-blue-400 bg-blue-500/10 px-3 py-1 rounded-lg border border-blue-500/20">
+                      15M (15-Minute)
+                    </span>
                   </div>
 
-                  <div className="p-4 rounded-xl bg-slate-900/80 border border-slate-800 flex justify-between items-center">
+                  <div className="p-4 rounded-xl bg-slate-900/80 border border-slate-800 flex items-center justify-between">
                     <div>
-                      <span className="font-bold text-white block">Execution Timeframe</span>
-                      <span className="text-slate-400">Primary timeframe for pattern detection</span>
+                      <h4 className="text-xs font-bold text-white">Multi-Timeframe Hierarchy</h4>
+                      <p className="text-[11px] text-slate-400">Timeframes evaluated for top-down confluence</p>
                     </div>
-                    <span className="font-mono text-emerald-400 font-semibold">{selectedTimeframe.toUpperCase()}</span>
+                    <span className="font-mono font-bold text-xs text-emerald-400 bg-emerald-500/10 px-3 py-1 rounded-lg border border-emerald-500/20">
+                      1D → 4H → 1H → 15M
+                    </span>
                   </div>
 
-                  <div className="p-4 rounded-xl bg-slate-900/80 border border-slate-800 flex justify-between items-center">
+                  <div className="p-4 rounded-xl bg-slate-900/80 border border-slate-800 flex items-center justify-between">
                     <div>
-                      <span className="font-bold text-white block">Scan Frequency</span>
-                      <span className="text-slate-400">Background interval between market scans</span>
+                      <h4 className="text-xs font-bold text-white">Scan Loop Frequency</h4>
+                      <p className="text-[11px] text-slate-400">Interval between automated background market scans</p>
                     </div>
-                    <span className="font-mono text-amber-400 font-semibold">Every 15 Minutes</span>
-                  </div>
-
-                  <div className="p-4 rounded-xl bg-slate-900/80 border border-slate-800 flex justify-between items-center">
-                    <div>
-                      <span className="font-bold text-white block">Push Notification Channels</span>
-                      <span className="text-slate-400">Free alert delivery services</span>
-                    </div>
-                    <span className="font-mono text-slate-200 font-semibold">Telegram Bot & Discord Webhook</span>
+                    <span className="font-mono font-bold text-xs text-amber-400 bg-amber-500/10 px-3 py-1 rounded-lg border border-amber-500/20">
+                      Every 15 Minutes
+                    </span>
                   </div>
                 </div>
               </div>
@@ -800,29 +864,28 @@ export default function Dashboard() {
         </main>
       </div>
 
-      {/* Enlarged Chart Diagram Modal */}
-      {isChartModalOpen && modalImageUrl && (
-        <div className="fixed inset-0 z-50 bg-black/85 backdrop-blur-md flex items-center justify-center p-4">
-          <div className="relative bg-[#131722] border border-slate-800 rounded-2xl max-w-6xl w-full p-5 max-h-[92vh] overflow-y-auto shadow-2xl">
-            <div className="flex justify-between items-center pb-3 border-b border-slate-800 mb-4">
-              <h3 className="font-bold text-white text-base">
-                {modalTitle || "Forex Pattern Diagram"}
+      {/* ================= FULLSCREEN CHART MODAL ================= */}
+      {isChartModalOpen && (
+        <div className="fixed inset-0 bg-slate-950/80 backdrop-blur-md flex items-center justify-center p-4 z-50 animate-in fade-in duration-200">
+          <div className="bg-[#131722] border border-slate-800 rounded-3xl overflow-hidden max-w-5xl w-full flex flex-col shadow-2xl">
+            <div className="p-4 border-b border-slate-800 flex justify-between items-center bg-slate-900">
+              <h3 className="font-extrabold text-sm text-white flex items-center gap-2">
+                <LineChart className="w-4 h-4 text-blue-400" /> {modalTitle}
               </h3>
               <button
                 onClick={() => setIsChartModalOpen(false)}
-                className="p-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 transition cursor-pointer"
+                className="p-1.5 text-slate-400 hover:text-white rounded-lg bg-slate-800 hover:bg-slate-700 transition cursor-pointer"
               >
-                <X className="w-5 h-5" />
+                <X className="w-4 h-4" />
               </button>
             </div>
-            <img
-              src={modalImageUrl}
-              alt="Enlarged Pattern Diagram"
-              className="w-full h-auto max-h-[75vh] object-contain rounded-xl shadow-lg mx-auto"
-            />
+            <div className="p-4 bg-slate-950 flex justify-center items-center">
+              <img src={modalImageUrl} alt="Full Diagram" className="max-h-[75vh] w-auto object-contain rounded-xl" />
+            </div>
           </div>
         </div>
       )}
+
     </div>
   );
 }

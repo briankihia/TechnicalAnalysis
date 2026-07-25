@@ -32,7 +32,7 @@ STATE = {
 
 # --- Pydantic Data Models ---
 class SystemStatusModel(BaseModel):
-    status: str = Field(..., example="online")
+    status: str = Field(..., json_schema_extra={"example": "online"})
     is_scanning: bool
     last_scan: Optional[str]
     total_active_signals: int
@@ -50,6 +50,11 @@ class WatchlistItemModel(BaseModel):
     diagram_url: Optional[str]
     last_updated: str
 
+class ScenarioModel(BaseModel):
+    name: str
+    trigger: str
+    action: str
+
 class SignalModel(BaseModel):
     symbol: str
     clean_symbol: str
@@ -58,7 +63,11 @@ class SignalModel(BaseModel):
     stop_loss: float
     take_profit: float
     risk_reward: str
+    confluence_score: str
+    verdict: str
     reason: str
+    timeframe_reasons: Dict[str, str]
+    early_exit_scenarios: List[ScenarioModel]
     pattern: Optional[str]
     timeframe: str
     chart_url: Optional[str]
@@ -73,7 +82,7 @@ class ScanResponseModel(BaseModel):
 
 # --- Core Business Logic ---
 def execute_market_scan() -> List[dict]:
-    """Executes market data retrieval, pattern recognition, diagram plotting for all pairs, and signal generation."""
+    """Executes 4-timeframe market data retrieval, pattern recognition, diagram plotting for all pairs, and signal generation."""
     STATE["is_scanning"] = True
     fetcher = DataFetcher()
     engine = StrategyEngine()
@@ -86,54 +95,53 @@ def execute_market_scan() -> List[dict]:
     for symbol in config.WATCHLIST:
         clean_symbol = symbol.replace("=X", "").replace("=F", "")
         
-        # 1. Fetch 1H Execution & 4H HTF data
-        df = fetcher.get_forex_data(symbol=symbol, period="1mo", interval=config.TIMEFRAME)
-        htf_df = fetcher.get_forex_data(symbol=symbol, period="3mo", interval="4h")
+        # 1. Fetch 4-Timeframe Data (1D, 4H, 1H, 15M)
+        tf_dfs = fetcher.fetch_all_timeframes(symbol)
+        df_15m = tf_dfs.get('15m')
         
-        if df is not None and not df.empty:
-            # Summary Indicator Stats
-            ta.calculate_ema(df, period=20, col_name="EMA_20")
-            ta.calculate_ema(df, period=50, col_name="EMA_50")
-            ta.calculate_ema(df, period=200, col_name="EMA_200")
-            ta.calculate_rsi(df, period=14)
+        if df_15m is not None and not df_15m.empty:
+            # Summary Indicator Stats for 15M Execution
+            ta.calculate_ema(df_15m, period=20, col_name="EMA_20")
+            ta.calculate_ema(df_15m, period=50, col_name="EMA_50")
+            ta.calculate_rsi(df_15m, period=14)
             
-            curr_row = df.iloc[-1]
-            prev_row = df.iloc[-2]
+            curr_row = df_15m.iloc[-1]
+            prev_row = df_15m.iloc[-2]
             price = float(curr_row['Close'])
             change_pct = float(((price - prev_row['Close']) / prev_row['Close']) * 100)
             rsi_val = float(curr_row['RSI']) if not pd.isna(curr_row['RSI']) else 50.0
 
-            # HTF Bias Context
+            # HTF Bias Context (from 4H or 1D)
+            df_4h = tf_dfs.get('4h')
             htf_bias = "NEUTRAL"
-            if htf_df is not None and len(htf_df) >= 50:
-                ta.calculate_ema(htf_df, period=50, col_name="EMA_50")
-                ta.calculate_ema(htf_df, period=200, col_name="EMA_200")
-                htf_curr = htf_df.iloc[-1]
-                if htf_curr['Close'] > htf_curr['EMA_50'] and htf_curr['EMA_50'] > htf_curr['EMA_200']:
+            if df_4h is not None and len(df_4h) >= 20:
+                ta.calculate_ema(df_4h, period=20, col_name="EMA_20")
+                ta.calculate_ema(df_4h, period=50, col_name="EMA_50")
+                htf_curr = df_4h.iloc[-1]
+                if htf_curr['Close'] > htf_curr['EMA_50']:
                     htf_bias = "BULLISH"
-                elif htf_curr['Close'] < htf_curr['EMA_50'] and htf_curr['EMA_50'] < htf_curr['EMA_200']:
+                elif htf_curr['Close'] < htf_curr['EMA_50']:
                     htf_bias = "BEARISH"
 
-            # 2. Evaluate Strategy Signals & Pattern Detection
-            signals = engine.evaluate_symbol(symbol, df, htf_df=htf_df)
+            # 2. Evaluate Strategy Signals across all 4 timeframes
+            signals = engine.evaluate_multi_timeframe(symbol, tf_dfs)
             pair_chart_url = None
 
-            # Always generate a chart diagram for the pair
+            # Always generate a chart diagram for the pair on 15M Execution
             try:
-                # Use signal if present, else create analysis reference signal object
                 dummy_signal = signals[0] if signals else type('Signal', (), {
                     'symbol': symbol,
                     'direction': 'NEUTRAL',
                     'price': price,
                     'stop_loss': price * 0.995,
                     'take_profit': price * 1.01,
-                    'reason': f"HTF Trend Bias: {htf_bias} | RSI: {round(rsi_val, 1)}",
+                    'reason': f"4-Timeframe Analysis | 4H Bias: {htf_bias} | 15M RSI: {round(rsi_val, 1)}",
                     'pattern_info': None
                 })()
 
                 chart_path = ChartPlotter.plot_signal_chart(
                     symbol, 
-                    df, 
+                    df_15m, 
                     dummy_signal, 
                     pattern_info=getattr(dummy_signal, 'pattern_info', None)
                 )
@@ -155,7 +163,7 @@ def execute_market_scan() -> List[dict]:
             }
 
             for signal in signals:
-                signal.chart_path = getattr(signal, 'chart_path', None)
+                signal.chart_path = pair_chart_url
                 Notifier.notify(signal, image_path=signal.chart_path)
 
                 risk = abs(signal.price - signal.stop_loss)
@@ -170,9 +178,13 @@ def execute_market_scan() -> List[dict]:
                     "stop_loss": round(signal.stop_loss, 5),
                     "take_profit": round(signal.take_profit, 5),
                     "risk_reward": f"1:{rr_ratio}",
+                    "confluence_score": getattr(signal, 'confluence_score', '4/4 (Grade A+)'),
+                    "verdict": getattr(signal, 'verdict', 'HIGH CONFLUENCE DAY TRADE'),
                     "reason": signal.reason,
+                    "timeframe_reasons": getattr(signal, 'timeframe_reasons', {}),
+                    "early_exit_scenarios": getattr(signal, 'early_exit_scenarios', []),
                     "pattern": signal.pattern_info['pattern'] if signal.pattern_info else None,
-                    "timeframe": config.TIMEFRAME,
+                    "timeframe": config.EXECUTION_TIMEFRAME,
                     "chart_url": pair_chart_url,
                     "timestamp": datetime.now().isoformat()
                 }
@@ -189,12 +201,12 @@ def execute_market_scan() -> List[dict]:
 
 # --- Background Async Loop ---
 async def periodic_scan_loop():
-    """Background task running market scans at configured intervals."""
+    """Background task running market scans asynchronously at configured intervals."""
     print(f"[FASTAPI BACKGROUND WORKER] Started periodic scanner loop (Interval: {config.SCAN_INTERVAL_MINUTES} mins).")
     while True:
         try:
-            print(f"[{datetime.now().strftime('%H:%M:%S')}] Executing scheduled background scan...")
-            execute_market_scan()
+            print(f"[{datetime.now().strftime('%H:%M:%S')}] Executing scheduled background scan in thread...")
+            await asyncio.to_thread(execute_market_scan)
             await asyncio.sleep(config.SCAN_INTERVAL_MINUTES * 60)
         except asyncio.CancelledError:
             print("[FASTAPI BACKGROUND WORKER] Scanner task cancelled.")
@@ -208,9 +220,6 @@ async def periodic_scan_loop():
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     print("=== STARTING QUANT-FX UNIFIED FASTAPI BACKEND SERVER ===")
-    print("Performing initial market scan for all pairs...")
-    execute_market_scan()
-    
     scanner_task = asyncio.create_task(periodic_scan_loop())
     yield
     scanner_task.cancel()
@@ -219,9 +228,9 @@ async def lifespan(app: FastAPI):
 
 # --- Unified FastAPI Application Initialization ---
 app = FastAPI(
-    title="QUANT-FX | Automated Forex Technical Analysis & Pattern API",
-    description="Unified backend API serving real-time quotes, pattern diagrams for all Forex pairs, and opportunity signals.",
-    version="1.0.0",
+    title="QUANT-FX | 4-Timeframe Day Trading & Technical Analysis API",
+    description="Unified backend API serving 4-timeframe day trading signals, verdicts, and early exit scenarios.",
+    version="2.0.0",
     lifespan=lifespan,
     docs_url="/docs",
     redoc_url="/redoc"
@@ -247,7 +256,7 @@ def get_system_status():
         "last_scan": STATE["last_scan"],
         "total_active_signals": len(STATE["signals"]),
         "watchlist": [s.replace("=X", "").replace("=F", "") for s in config.WATCHLIST],
-        "timeframe": config.TIMEFRAME,
+        "timeframe": config.EXECUTION_TIMEFRAME,
         "scan_interval_minutes": config.SCAN_INTERVAL_MINUTES
     }
 
@@ -261,11 +270,10 @@ def get_active_signals():
 
 @app.get("/api/chart-diagrams", tags=["Diagram Charts"])
 def get_all_chart_diagrams():
-    """Returns dictionary mapping clean symbol names to their generated chart diagram URLs."""
     return STATE["pair_diagrams"]
 
 @app.get("/api/chart-data/{symbol_name}", tags=["Market Data"])
-def get_candlestick_data(symbol_name: str, interval: str = Query("1h")):
+def get_candlestick_data(symbol_name: str, interval: str = Query("15m")):
     target_symbol = symbol_name
     for s in config.WATCHLIST:
         if symbol_name.upper() in s.upper():
@@ -308,8 +316,8 @@ def get_candlestick_data(symbol_name: str, interval: str = Query("1h")):
     }
 
 @app.post("/api/scan", response_model=ScanResponseModel, tags=["Market Scan"])
-def trigger_market_scan():
-    signals = execute_market_scan()
+async def trigger_market_scan():
+    signals = await asyncio.to_thread(execute_market_scan)
     return {
         "status": "success",
         "timestamp": datetime.now().isoformat(),

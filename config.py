@@ -13,8 +13,12 @@ WATCHLIST = [
     "GC=F"  # Gold
 ]
 
-# Timeframes to analyze: '15m', '1h', '4h', '1d'
-TIMEFRAME = "1h"
+# Multi-Timeframe Day Trading Config: 15M Execution with 1H, 4H, 1D Top-Down Context
+EXECUTION_TIMEFRAME = "15m"
+DAYTRADE_TIMEFRAMES = ["1d", "4h", "1h", "15m"]
+
+# Legacy single timeframe reference for backwards compatibility
+TIMEFRAME = "15m"
 
 # Telegram Bot Credentials (Get free from @BotFather on Telegram)
 TELEGRAM_BOT_TOKEN = os.getenv("TELEGRAM_BOT_TOKEN", "")

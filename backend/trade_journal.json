@@ -1,0 +1,16 @@
+[
+  {
+    "id": "TRD-1784989855",
+    "symbol": "EURUSD=X",
+    "clean_symbol": "EURUSD",
+    "direction": "BUY",
+    "entry_price": 1.13753,
+    "stop_loss": 0.93753,
+    "take_profit": 1.53753,
+    "risk_reward": "1:2.0",
+    "verdict": "\u26a1 MODERATE CONFLUENCE BUY \u2014 SMC SCALPER SETUP",
+    "status": "OPEN",
+    "pnl_usd": 0.0,
+    "logged_at": "2026-07-25T17:30:55.972576"
+  }
+]

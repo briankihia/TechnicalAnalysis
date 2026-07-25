@@ -10,12 +10,35 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
+import numpy as np
 import config
 from data_fetcher import DataFetcher
 from ta_engine import TechnicalAnalysisEngine
 from strategy import StrategyEngine
 from chart_plotter import ChartPlotter
 from notifier import Notifier
+from news_filter import NewsFilter
+from session_filter import SessionFilter
+from risk_calculator import PositionSizeCalculator
+from backtester import BacktestEngine
+from trade_journal import TradeJournal
+from dxy_engine import DXYEngine
+
+def sanitize_for_json(obj: Any) -> Any:
+    """Recursively converts numpy data types (numpy.bool_, float64, int64) into native Python types for Pydantic serialization."""
+    if isinstance(obj, dict):
+        return {k: sanitize_for_json(v) for k, v in obj.items()}
+    elif isinstance(obj, list):
+        return [sanitize_for_json(v) for v in obj]
+    elif isinstance(obj, (np.bool_, bool)):
+        return bool(obj)
+    elif isinstance(obj, (np.integer, int)):
+        return int(obj)
+    elif isinstance(obj, (np.floating, float)):
+        return float(obj)
+    elif pd.isna(obj):
+        return None
+    return obj
 
 # Ensure charts output directory exists
 os.makedirs("charts", exist_ok=True)
@@ -182,9 +205,10 @@ def execute_market_scan() -> List[dict]:
                     "timeframe": config.EXECUTION_TIMEFRAME,
                     "chart_url": pair_chart_url,
                     "smc_info": getattr(signal, 'smc_info', {}),
+                    "dxy_info": getattr(signal, 'dxy_info', {}),
                     "timestamp": datetime.now().isoformat()
                 }
-                new_signals.append(sig_dict)
+                new_signals.append(sanitize_for_json(sig_dict))
 
     STATE["signals"] = new_signals
     STATE["watchlist_cache"] = watchlist_data
@@ -310,6 +334,12 @@ def get_candlestick_data(symbol_name: str, interval: str = Query("15m")):
         "pivots": pivots[-10:]
     }
 
+@app.get("/api/dxy", tags=["Macro Market Analysis"])
+def get_dxy_status():
+    """Returns current US Dollar Index (DXY) market structure, price, and 1H bias."""
+    info = DXYEngine.analyze_dxy_structure()
+    return sanitize_for_json(info)
+
 @app.post("/api/scan", response_model=ScanResponseModel, tags=["Market Scan"])
 async def trigger_market_scan():
     signals = await asyncio.to_thread(execute_market_scan)
@@ -319,6 +349,78 @@ async def trigger_market_scan():
         "total_signals": len(signals),
         "signals": signals
     }
+
+# --- Foolproof Strategy Additions API Endpoints ---
+
+@app.get("/api/news", tags=["News Filter"])
+def get_news_calendar(symbol: str = Query("EURUSD")):
+    news_filter = NewsFilter()
+    return news_filter.is_news_blackout(symbol)
+
+@app.get("/api/session", tags=["Session & Kill Zones"])
+def get_current_session():
+    return SessionFilter.get_current_session()
+
+class RiskRequestModel(BaseModel):
+    account_balance: float = 10000.0
+    risk_percent: float = 1.0
+    entry_price: float
+    stop_loss: float
+    take_profit: float
+    symbol: str = "EURUSD"
+
+@app.post("/api/risk-calculator", tags=["Risk Management"])
+def calculate_position_risk(req: RiskRequestModel):
+    return PositionSizeCalculator.calculate(
+        req.account_balance, req.risk_percent, req.entry_price, req.stop_loss, req.take_profit, req.symbol
+    )
+
+@app.post("/api/backtest", tags=["Backtesting Engine"])
+def run_strategy_backtest(
+    symbol: str = Query("EURUSD=X"), 
+    capital: float = Query(10000.0),
+    period: str = Query("1mo")
+):
+    fetcher = DataFetcher()
+    clean = symbol.upper().replace("=X", "").replace("=F", "")
+    target_symbol = symbol if ("=" in symbol or "^" in symbol) else f"{clean}=X"
+    tf_dfs = fetcher.fetch_all_timeframes(target_symbol, period=period)
+    engine = BacktestEngine(initial_capital=capital)
+    res = engine.run_backtest(clean, tf_dfs)
+    return sanitize_for_json(res)
+
+class LogTradeModel(BaseModel):
+    symbol: str
+    clean_symbol: str
+    direction: str
+    price: float
+    stop_loss: float
+    take_profit: float
+    risk_reward: str
+    verdict: str
+
+class UpdateTradeModel(BaseModel):
+    trade_id: str
+    status: str
+    pnl_usd: float = 0.0
+
+@app.get("/api/journal", tags=["Trade Journal"])
+def get_journal_analytics():
+    journal = TradeJournal()
+    return journal.get_analytics()
+
+@app.post("/api/journal", tags=["Trade Journal"])
+def log_trade_to_journal(trade: LogTradeModel):
+    journal = TradeJournal()
+    return journal.log_trade(trade.dict())
+
+@app.put("/api/journal", tags=["Trade Journal"])
+def update_journal_trade(update: UpdateTradeModel):
+    journal = TradeJournal()
+    res = journal.update_trade_status(update.trade_id, update.status, update.pnl_usd)
+    if not res:
+        raise HTTPException(status_code=404, detail="Trade not found")
+    return res
 
 if __name__ == "__main__":
     import uvicorn

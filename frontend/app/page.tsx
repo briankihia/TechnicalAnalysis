@@ -26,7 +26,14 @@ import {
   Square,
   AlertTriangle,
   Layers,
-  Award
+  Award,
+  BookOpen,
+  Calculator,
+  History,
+  Play,
+  Check,
+  Plus,
+  DollarSign
 } from "lucide-react";
 
 interface Watchitem {
@@ -69,6 +76,14 @@ interface Signal {
     active_fvg?: boolean;
     zone?: string;
   };
+  dxy_info?: {
+    dxy_price?: number;
+    dxy_bias?: string;
+    aligned?: boolean;
+    smt_divergence?: boolean;
+    boost_score?: number;
+    details?: string;
+  };
   timestamp: string;
 }
 
@@ -82,7 +97,7 @@ interface SystemStatus {
 }
 
 export default function Dashboard() {
-  const [activeNavTab, setActiveNavTab] = useState<"overview" | "signals" | "charts" | "watchlist" | "settings">("overview");
+  const [activeNavTab, setActiveNavTab] = useState<"overview" | "signals" | "charts" | "watchlist" | "journal" | "backtest" | "settings">("overview");
   const [status, setStatus] = useState<SystemStatus | null>(null);
   const [watchlist, setWatchlist] = useState<Watchitem[]>([]);
   const [signals, setSignals] = useState<Signal[]>([]);
@@ -99,35 +114,49 @@ export default function Dashboard() {
   const [modalTitle, setModalTitle] = useState<string>("");
   const [lastUpdatedTime, setLastUpdatedTime] = useState<string>("");
 
+  // Foolproof Strategy Additions State
+  const [sessionInfo, setSessionInfo] = useState<any>(null);
+  const [newsInfo, setNewsInfo] = useState<any>(null);
+  const [journalData, setJournalData] = useState<any>(null);
+  const [dxyInfo, setDxyInfo] = useState<any>(null);
+  const [backtestResult, setBacktestResult] = useState<any>(null);
+  const [isBacktesting, setIsBacktesting] = useState<boolean>(false);
+
+  // Position Risk Calculator & Backtest State
+  const [accountBalance, setAccountBalance] = useState<number>(10000);
+  const [riskPercent, setRiskPercent] = useState<number>(1.0);
+  const [riskCalcResult, setRiskCalcResult] = useState<any>(null);
+  const [backtestPeriod, setBacktestPeriod] = useState<string>("1mo");
+  const [backtestPage, setBacktestPage] = useState<number>(1);
+  const [backtestPageSize, setBacktestPageSize] = useState<number>(15);
+
   const fetchData = async () => {
     try {
       const results = await Promise.allSettled([
         fetch("/api/status", { cache: "no-store" }),
         fetch("/api/watchlist", { cache: "no-store" }),
         fetch("/api/signals", { cache: "no-store" }),
-        fetch("/api/chart-diagrams", { cache: "no-store" })
+        fetch("/api/chart-diagrams", { cache: "no-store" }),
+        fetch("/api/session", { cache: "no-store" }),
+        fetch("/api/news?symbol=" + selectedPair, { cache: "no-store" }),
+        fetch("/api/journal", { cache: "no-store" }),
+        fetch("/api/dxy", { cache: "no-store" })
       ]);
 
-      const [statusRes, watchRes, sigRes, diagRes] = results;
+      const [statusRes, watchRes, sigRes, diagRes, sessRes, newsRes, jourRes, dxyRes] = results;
 
-      if (statusRes.status === "fulfilled" && statusRes.value.ok) {
-        setStatus(await statusRes.value.json());
-      }
-      if (watchRes.status === "fulfilled" && watchRes.value.ok) {
-        const wData: Watchitem[] = await watchRes.value.json();
-        setWatchlist(wData);
-      }
+      if (statusRes.status === "fulfilled" && statusRes.value.ok) setStatus(await statusRes.value.json());
+      if (watchRes.status === "fulfilled" && watchRes.value.ok) setWatchlist(await watchRes.value.json());
       if (sigRes.status === "fulfilled" && sigRes.value.ok) {
         const sgData: Signal[] = await sigRes.value.json();
         setSignals(sgData);
-        if (sgData.length > 0 && !selectedSignal) {
-          setSelectedSignal(sgData[0]);
-        }
+        if (sgData.length > 0 && !selectedSignal) setSelectedSignal(sgData[0]);
       }
-      if (diagRes.status === "fulfilled" && diagRes.value.ok) {
-        const dData = await diagRes.value.json();
-        setPairDiagrams(dData);
-      }
+      if (diagRes.status === "fulfilled" && diagRes.value.ok) setPairDiagrams(await diagRes.value.json());
+      if (sessRes.status === "fulfilled" && sessRes.value.ok) setSessionInfo(await sessRes.value.json());
+      if (newsRes.status === "fulfilled" && newsRes.value.ok) setNewsInfo(await newsRes.value.json());
+      if (jourRes.status === "fulfilled" && jourRes.value.ok) setJournalData(await jourRes.value.json());
+      if (dxyRes.status === "fulfilled" && dxyRes.value.ok) setDxyInfo(await dxyRes.value.json());
       setLastUpdatedTime(new Date().toLocaleTimeString());
     } catch (err) {
       console.warn("Transient fetch warning:", err);
@@ -151,6 +180,91 @@ export default function Dashboard() {
       console.error("Scan error:", err);
     } finally {
       setIsScanning(false);
+    }
+  };
+
+  const handleRunBacktest = async (sym: string = selectedPair) => {
+    setIsBacktesting(true);
+    setBacktestResult(null);
+    try {
+      let res = await fetch(`/api/backtest?symbol=${encodeURIComponent(sym)}&capital=${accountBalance}&period=${backtestPeriod}`, { method: "POST" });
+      if (!res.ok) {
+        res = await fetch(`http://localhost:8000/api/backtest?symbol=${encodeURIComponent(sym)}&capital=${accountBalance}&period=${backtestPeriod}`, { method: "POST" });
+      }
+      if (res.ok) {
+        const data = await res.json();
+        setBacktestResult(data);
+      } else {
+        const errText = await res.text();
+        setBacktestResult({ error: `Backtest server error (${res.status}): ${errText}` });
+      }
+    } catch (err: any) {
+      console.error("Backtest error:", err);
+      setBacktestResult({ error: `Backtest connection error: ${err?.message || err}` });
+    } finally {
+      setIsBacktesting(false);
+    }
+  };
+
+  const handleLogTrade = async (sig: Signal) => {
+    try {
+      const res = await fetch("/api/journal", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          symbol: sig.symbol,
+          clean_symbol: sig.clean_symbol,
+          direction: sig.direction,
+          price: sig.price,
+          stop_loss: sig.stop_loss,
+          take_profit: sig.take_profit,
+          risk_reward: sig.risk_reward,
+          verdict: sig.verdict || sig.reason
+        })
+      });
+      if (res.ok) {
+        await fetchData();
+        alert(`✅ Trade logged to Journal for ${sig.clean_symbol}!`);
+      }
+    } catch (err) {
+      console.error("Journal log error:", err);
+    }
+  };
+
+  const handleUpdateTradeOutcome = async (tradeId: string, status: string, pnl: number = 0) => {
+    try {
+      const res = await fetch("/api/journal", {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ trade_id: tradeId, status: status, pnl_usd: pnl })
+      });
+      if (res.ok) {
+        await fetchData();
+      }
+    } catch (err) {
+      console.error("Journal update error:", err);
+    }
+  };
+
+  const handleCalculateRisk = async (sig: Signal) => {
+    try {
+      const res = await fetch("/api/risk-calculator", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          account_balance: accountBalance,
+          risk_percent: riskPercent,
+          entry_price: sig.price,
+          stop_loss: sig.stop_loss,
+          take_profit: sig.take_profit,
+          symbol: sig.clean_symbol
+        })
+      });
+      if (res.ok) {
+        setRiskCalcResult(await res.json());
+      }
+    } catch (err) {
+      console.error("Risk calc error:", err);
     }
   };
 
@@ -251,6 +365,37 @@ export default function Dashboard() {
             </button>
 
             <button
+              onClick={() => setActiveNavTab("journal")}
+              className={`w-full flex items-center justify-between px-3.5 py-3 rounded-xl font-semibold text-xs transition-all cursor-pointer ${
+                activeNavTab === "journal"
+                  ? "bg-blue-600/15 text-blue-400 border border-blue-500/30 shadow-md shadow-blue-600/10"
+                  : "text-slate-400 hover:text-slate-200 hover:bg-slate-800/50"
+              }`}
+            >
+              <div className="flex items-center gap-3">
+                <BookOpen className="w-4 h-4" />
+                <span>Trade Journal</span>
+              </div>
+              {journalData && journalData.win_rate_percent > 0 && (
+                <span className="bg-purple-500/20 text-purple-300 font-bold px-2 py-0.5 rounded-full text-[10px] border border-purple-500/30">
+                  {journalData.win_rate_percent}% Win
+                </span>
+              )}
+            </button>
+
+            <button
+              onClick={() => setActiveNavTab("backtest")}
+              className={`w-full flex items-center gap-3 px-3.5 py-3 rounded-xl font-semibold text-xs transition-all cursor-pointer ${
+                activeNavTab === "backtest"
+                  ? "bg-blue-600/15 text-blue-400 border border-blue-500/30 shadow-md shadow-blue-600/10"
+                  : "text-slate-400 hover:text-slate-200 hover:bg-slate-800/50"
+              }`}
+            >
+              <History className="w-4 h-4" />
+              <span>Backtest Engine</span>
+            </button>
+
+            <button
               onClick={() => setActiveNavTab("settings")}
               className={`w-full flex items-center gap-3 px-3.5 py-3 rounded-xl font-semibold text-xs transition-all cursor-pointer ${
                 activeNavTab === "settings"
@@ -330,13 +475,24 @@ export default function Dashboard() {
           {activeNavTab === "overview" && (
             <div className="space-y-6">
               <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
-                <div className="p-5 rounded-2xl bg-[#131722] border border-slate-800/80 flex items-center justify-between shadow-lg">
+                <div className="p-5 rounded-2xl bg-[#131722] border border-blue-500/30 flex items-center justify-between shadow-lg">
                   <div>
-                    <p className="text-xs text-slate-400 font-medium">Total Day Trade Setups</p>
-                    <h3 className="text-3xl font-extrabold text-white mt-1">{signals.length}</h3>
+                    <div className="flex items-center gap-1.5">
+                      <DollarSign className="w-4 h-4 text-blue-400" />
+                      <p className="text-xs text-slate-300 font-bold uppercase tracking-wider">US Dollar Index (DXY)</p>
+                    </div>
+                    <div className="flex items-baseline gap-2 mt-1">
+                      <h3 className="text-2xl font-extrabold text-white">{dxyInfo?.price || "104.50"}</h3>
+                      <span className={`text-xs font-bold ${dxyInfo?.change_pct >= 0 ? "text-emerald-400" : "text-rose-400"}`}>
+                        {dxyInfo?.change_pct >= 0 ? "+" : ""}{dxyInfo?.change_pct || "0.0"}%
+                      </span>
+                    </div>
+                    <span className={`text-[10px] font-bold px-2 py-0.5 rounded-full inline-block mt-1 ${dxyInfo?.bias === 'BULLISH' ? 'bg-emerald-500/20 text-emerald-400' : dxyInfo?.bias === 'BEARISH' ? 'bg-rose-500/20 text-rose-400' : 'bg-slate-800 text-slate-400'}`}>
+                      1H Bias: {dxyInfo?.bias || "BULLISH"}
+                    </span>
                   </div>
                   <div className="p-3 bg-blue-500/10 rounded-xl text-blue-400 border border-blue-500/20">
-                    <Activity className="w-6 h-6" />
+                    <Globe className="w-6 h-6" />
                   </div>
                 </div>
 
@@ -539,23 +695,59 @@ export default function Dashboard() {
                             </div>
                           </div>
 
-                          <div className="flex items-center gap-4 border-t md:border-t-0 pt-3 md:pt-0 border-slate-800">
-                            <div className="text-right">
+                          <div className="flex flex-wrap items-center gap-2 border-t md:border-t-0 pt-3 md:pt-0 border-slate-800">
+                            <div className="text-right mr-2">
                               <span className="text-[10px] text-slate-500 block uppercase font-medium">Risk/Reward</span>
                               <span className="text-sm font-bold font-mono text-emerald-400">{sig.risk_reward}</span>
                             </div>
+                            
+                            <button
+                              onClick={() => handleLogTrade(sig)}
+                              className="px-3.5 py-2 bg-purple-600 hover:bg-purple-500 text-white font-bold text-xs rounded-xl shadow-lg shadow-purple-600/25 transition cursor-pointer flex items-center gap-1.5"
+                            >
+                              <BookOpen className="w-3.5 h-3.5" /> Log to Journal
+                            </button>
+
+                            <button
+                              onClick={() => handleCalculateRisk(sig)}
+                              className="px-3.5 py-2 bg-slate-900 hover:bg-slate-800 text-emerald-400 font-bold text-xs rounded-xl border border-emerald-500/30 transition cursor-pointer flex items-center gap-1.5"
+                            >
+                              <Calculator className="w-3.5 h-3.5" /> Lot Size Calc
+                            </button>
+
                             <button
                               onClick={() => { 
                                 setSelectedPair(sig.clean_symbol); 
                                 setSelectedSignal(sig); 
                                 setActiveNavTab("charts"); 
                               }}
-                              className="px-4 py-2 bg-blue-600 hover:bg-blue-500 text-white font-bold text-xs rounded-xl shadow-lg shadow-blue-600/25 transition cursor-pointer flex items-center gap-1.5"
+                              className="px-3.5 py-2 bg-blue-600 hover:bg-blue-500 text-white font-bold text-xs rounded-xl shadow-lg shadow-blue-600/25 transition cursor-pointer flex items-center gap-1.5"
                             >
-                              <Eye className="w-3.5 h-3.5" /> View 4-TF Diagrams
+                              <Eye className="w-3.5 h-3.5" /> View Diagrams
                             </button>
                           </div>
                         </div>
+
+                        {/* DXY Confluence & SMT Banner */}
+                        {sig.dxy_info && (
+                          <div className={`p-3 rounded-xl border flex flex-col sm:flex-row items-start sm:items-center justify-between gap-2 text-xs font-semibold ${
+                            sig.dxy_info.aligned 
+                              ? "bg-blue-500/10 border-blue-500/30 text-blue-300"
+                              : sig.dxy_info.smt_divergence 
+                              ? "bg-amber-500/10 border-amber-500/30 text-amber-300"
+                              : "bg-slate-900/60 border-slate-800 text-slate-400"
+                          }`}>
+                            <div className="flex items-center gap-2">
+                              <DollarSign className="w-4 h-4 text-blue-400 shrink-0" />
+                              <span>DXY Index ({sig.dxy_info.dxy_price || "104.50"}): {sig.dxy_info.details}</span>
+                            </div>
+                            <span className={`px-2.5 py-0.5 rounded text-[10px] font-bold shrink-0 ${
+                              sig.dxy_info.aligned ? "bg-emerald-500/20 text-emerald-400" : sig.dxy_info.smt_divergence ? "bg-amber-500/20 text-amber-400" : "bg-slate-800 text-slate-400"
+                            }`}>
+                              {sig.dxy_info.aligned ? "⚡ DXY ALIGNED (+1 BOOST)" : sig.dxy_info.smt_divergence ? "⚠️ SMT DIVERGENCE" : "DXY NEUTRAL"}
+                            </span>
+                          </div>
+                        )}
 
                         {/* Trade Parameters Grid */}
                         <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 bg-slate-900/50 p-4 rounded-xl border border-slate-800/80 text-xs">
@@ -576,6 +768,24 @@ export default function Dashboard() {
                             <span className="font-bold text-amber-400 text-xs">{sig.pattern || "Candlestick Breakout"}</span>
                           </div>
                         </div>
+
+                        {/* Calculated Lot Sizing Output */}
+                        {riskCalcResult && (
+                          <div className="p-4 rounded-xl bg-emerald-500/10 border border-emerald-500/30 text-xs space-y-2 animate-in fade-in duration-150">
+                            <div className="flex justify-between items-center">
+                              <span className="font-bold text-emerald-400 uppercase tracking-wider flex items-center gap-1.5">
+                                <Calculator className="w-4 h-4" /> Position Size Calculator ($10k Account @ 1% Risk)
+                              </span>
+                              <button onClick={() => setRiskCalcResult(null)} className="text-slate-400 hover:text-white text-xs">✕ Close</button>
+                            </div>
+                            <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 pt-1">
+                              <div><span className="text-slate-400 text-[10px] block">STANDARD LOTS</span><strong className="text-emerald-400 text-sm font-mono">{riskCalcResult.recommended_lots} Lots</strong></div>
+                              <div><span className="text-slate-400 text-[10px] block">RISK AMOUNT ($)</span><strong className="text-rose-400 font-mono">${riskCalcResult.risk_amount_usd} ({riskCalcResult.stop_loss_pips} pips)</strong></div>
+                              <div><span className="text-slate-400 text-[10px] block">TARGET PROFIT ($)</span><strong className="text-emerald-400 font-mono">${riskCalcResult.reward_amount_usd} ({riskCalcResult.take_profit_pips} pips)</strong></div>
+                              <div><span className="text-slate-400 text-[10px] block">MINI / MICRO</span><strong className="text-slate-200 font-mono">{riskCalcResult.mini_lots} Mini / {riskCalcResult.micro_lots} Micro</strong></div>
+                            </div>
+                          </div>
+                        )}
 
                         {/* Smart Money Concepts (SMC) Confluence Factors */}
                         <div className="p-3.5 rounded-xl bg-purple-500/10 border border-purple-500/20 flex flex-wrap items-center justify-between gap-3 text-xs">
@@ -869,7 +1079,359 @@ export default function Dashboard() {
             </div>
           )}
 
-          {/* ================= TAB 5: STRATEGY SETTINGS ================= */}
+          {/* ================= TAB 5: TRADE JOURNAL & PERFORMANCE ANALYTICS ================= */}
+          {activeNavTab === "journal" && (
+            <div className="space-y-6">
+              <div className="flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4 bg-[#131722] p-5 rounded-2xl border border-slate-800/80">
+                <div>
+                  <h3 className="text-lg font-extrabold text-white flex items-center gap-2">
+                    <BookOpen className="w-5 h-5 text-purple-400" /> Trade Journal & Live Win-Rate Analytics
+                  </h3>
+                  <p className="text-xs text-slate-400 mt-1">Track logged setups, record execution outcomes, and monitor cumulative strategy profitability</p>
+                </div>
+              </div>
+
+              {/* Journal Metrics Bar */}
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+                <div className="p-5 rounded-2xl bg-[#131722] border border-slate-800/80 shadow-lg">
+                  <span className="text-xs text-slate-400 font-medium block">WIN RATE %</span>
+                  <h3 className="text-3xl font-extrabold text-purple-400 mt-1">{journalData?.win_rate_percent || 0}%</h3>
+                  <span className="text-[10px] text-slate-500 font-mono mt-1 block">{journalData?.wins || 0} Wins / {journalData?.losses || 0} Losses</span>
+                </div>
+
+                <div className="p-5 rounded-2xl bg-[#131722] border border-slate-800/80 shadow-lg">
+                  <span className="text-xs text-slate-400 font-medium block">NET PnL ($)</span>
+                  <h3 className={`text-3xl font-extrabold mt-1 ${(journalData?.net_pnl_usd || 0) >= 0 ? "text-emerald-400" : "text-rose-400"}`}>
+                    ${journalData?.net_pnl_usd || 0}
+                  </h3>
+                  <span className="text-[10px] text-slate-500 font-mono mt-1 block">Cumulative Net Realized</span>
+                </div>
+
+                <div className="p-5 rounded-2xl bg-[#131722] border border-slate-800/80 shadow-lg">
+                  <span className="text-xs text-slate-400 font-medium block">TOTAL LOGGED TRADES</span>
+                  <h3 className="text-3xl font-extrabold text-white mt-1">{journalData?.total_logged || 0}</h3>
+                  <span className="text-[10px] text-slate-500 font-mono mt-1 block">{journalData?.open_trades || 0} Open Active Positions</span>
+                </div>
+
+                <div className="p-5 rounded-2xl bg-[#131722] border border-slate-800/80 shadow-lg">
+                  <span className="text-xs text-slate-400 font-medium block">CLOSED TRADES</span>
+                  <h3 className="text-3xl font-extrabold text-blue-400 mt-1">{journalData?.closed_trades || 0}</h3>
+                  <span className="text-[10px] text-slate-500 font-mono mt-1 block">Completed Outcomes</span>
+                </div>
+              </div>
+
+              {/* Journal Trade Log Table */}
+              <div className="bg-[#131722] p-6 rounded-2xl border border-slate-800/80 shadow-2xl space-y-4">
+                <h4 className="text-xs font-bold text-slate-300 uppercase tracking-wider">Logged Trade History & Actions</h4>
+                
+                {(!journalData?.trades || journalData.trades.length === 0) ? (
+                  <div className="p-12 text-center bg-slate-900/50 rounded-xl text-slate-500">
+                    <BookOpen className="w-8 h-8 mx-auto mb-2 text-slate-600" />
+                    <p className="text-xs font-medium text-slate-300">No trades logged in Journal yet.</p>
+                    <p className="text-[11px] text-slate-500 mt-1">Click "Log to Journal" on any active signal card to track trades here!</p>
+                  </div>
+                ) : (
+                  <div className="overflow-x-auto">
+                    <table className="w-full text-left border-collapse text-xs">
+                      <thead>
+                        <tr className="border-b border-slate-800 text-[11px] font-bold uppercase text-slate-400 tracking-wider">
+                          <th className="py-3 px-4">Trade ID</th>
+                          <th className="py-3 px-4">Pair</th>
+                          <th className="py-3 px-4">Direction</th>
+                          <th className="py-3 px-4">Entry / SL / TP</th>
+                          <th className="py-3 px-4">Status</th>
+                          <th className="py-3 px-4">PnL ($)</th>
+                          <th className="py-3 px-4 text-right">Update Outcome</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-slate-800/60 font-medium">
+                        {journalData.trades.map((trd: any) => (
+                          <tr key={trd.id} className="hover:bg-slate-900/50 transition">
+                            <td className="py-3.5 px-4 font-mono text-slate-400">{trd.id}</td>
+                            <td className="py-3.5 px-4 font-bold text-white">{trd.clean_symbol}</td>
+                            <td className="py-3.5 px-4">
+                              <span className={`px-2 py-0.5 rounded font-bold text-[11px] ${trd.direction === 'BUY' ? 'bg-emerald-500/20 text-emerald-400' : 'bg-rose-500/20 text-rose-400'}`}>
+                                {trd.direction}
+                              </span>
+                            </td>
+                            <td className="py-3.5 px-4 font-mono text-slate-300">
+                              Entry: {trd.entry_price} | SL: {trd.stop_loss} | TP: {trd.take_profit}
+                            </td>
+                            <td className="py-3.5 px-4">
+                              <span className={`px-2.5 py-1 rounded-lg font-bold text-[11px] ${
+                                trd.status === 'WIN' ? 'bg-emerald-500/20 text-emerald-400 border border-emerald-500/30' :
+                                trd.status === 'LOSS' ? 'bg-rose-500/20 text-rose-400 border border-rose-500/30' :
+                                'bg-slate-800 text-slate-300'
+                              }`}>
+                                {trd.status}
+                              </span>
+                            </td>
+                            <td className={`py-3.5 px-4 font-bold font-mono ${trd.pnl_usd > 0 ? "text-emerald-400" : trd.pnl_usd < 0 ? "text-rose-400" : "text-slate-400"}`}>
+                              ${trd.pnl_usd}
+                            </td>
+                            <td className="py-3.5 px-4 text-right">
+                              {trd.status === 'OPEN' ? (
+                                <div className="inline-flex gap-1.5">
+                                  <button
+                                    onClick={() => handleUpdateTradeOutcome(trd.id, "WIN", 200)}
+                                    className="px-2.5 py-1 bg-emerald-600 hover:bg-emerald-500 text-white font-bold text-[10px] rounded-lg transition cursor-pointer"
+                                  >
+                                    +WIN
+                                  </button>
+                                  <button
+                                    onClick={() => handleUpdateTradeOutcome(trd.id, "LOSS", -100)}
+                                    className="px-2.5 py-1 bg-rose-600 hover:bg-rose-500 text-white font-bold text-[10px] rounded-lg transition cursor-pointer"
+                                  >
+                                    -LOSS
+                                  </button>
+                                  <button
+                                    onClick={() => handleUpdateTradeOutcome(trd.id, "BREAKEVEN", 0)}
+                                    className="px-2.5 py-1 bg-slate-800 hover:bg-slate-700 text-slate-300 font-bold text-[10px] rounded-lg border border-slate-700 transition cursor-pointer"
+                                  >
+                                    BE
+                                  </button>
+                                </div>
+                              ) : (
+                                <span className="text-[11px] text-slate-500 font-mono">Completed</span>
+                              )}
+                            </td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                )}
+              </div>
+            </div>
+          )}
+
+          {/* ================= TAB 6: HISTORICAL BACKTEST ENGINE ================= */}
+          {activeNavTab === "backtest" && (
+            <div className="space-y-6">
+              <div className="flex flex-col md:flex-row items-start md:items-center justify-between gap-4 bg-[#131722] p-5 rounded-2xl border border-slate-800/80">
+                <div>
+                  <h3 className="text-lg font-extrabold text-white flex items-center gap-2">
+                    <History className="w-5 h-5 text-blue-400" /> Multi-Timeframe Historical Backtesting Engine
+                  </h3>
+                  <p className="text-xs text-slate-400 mt-1">Simulate top-down SMC + TA strategy performance over 15M/1H/4H/1D bar data</p>
+                </div>
+
+                <div className="flex flex-wrap items-center gap-3 w-full md:w-auto">
+                  <div className="flex items-center gap-2">
+                    <label className="text-xs text-slate-400 font-semibold">Pair:</label>
+                    <select
+                      value={selectedPair}
+                      onChange={(e) => setSelectedPair(e.target.value)}
+                      className="bg-slate-900 border border-slate-700 text-white text-xs rounded-xl px-3 py-2 font-bold focus:outline-none focus:border-blue-500"
+                    >
+                      {watchlist.map((w) => (
+                        <option key={w.clean_symbol} value={w.clean_symbol}>
+                          {w.clean_symbol}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+
+                  <div className="flex items-center gap-2">
+                    <label className="text-xs text-slate-400 font-semibold">Capital ($):</label>
+                    <input
+                      type="number"
+                      value={accountBalance}
+                      onChange={(e) => setAccountBalance(Number(e.target.value))}
+                      className="w-24 bg-slate-900 border border-slate-700 text-white text-xs rounded-xl px-3 py-2 font-mono font-bold focus:outline-none focus:border-blue-500"
+                    />
+                  </div>
+
+                  <div className="flex items-center gap-2">
+                    <label className="text-xs text-slate-400 font-semibold">Period:</label>
+                    <select
+                      value={backtestPeriod}
+                      onChange={(e) => setBacktestPeriod(e.target.value)}
+                      className="bg-slate-900 border border-slate-700 text-white text-xs rounded-xl px-3 py-2 font-bold focus:outline-none focus:border-blue-500"
+                    >
+                      <option value="1wk">1 Week</option>
+                      <option value="1mo">1 Month (30 Days)</option>
+                      <option value="60d">60 Days (2 Months)</option>
+                    </select>
+                  </div>
+
+                  <button
+                    onClick={() => handleRunBacktest(selectedPair)}
+                    disabled={isBacktesting}
+                    className="px-5 py-2 bg-gradient-to-r from-blue-600 to-indigo-600 hover:from-blue-500 hover:to-indigo-500 text-white font-bold text-xs rounded-xl shadow-lg shadow-blue-600/30 transition cursor-pointer flex items-center gap-2 disabled:opacity-50"
+                  >
+                    <Play className="w-4 h-4" />
+                    {isBacktesting ? "Simulating..." : `Run Backtest`}
+                  </button>
+                </div>
+              </div>
+
+              {isBacktesting && (
+                <div className="p-12 text-center bg-[#131722] rounded-2xl border border-blue-500/40 text-slate-300 space-y-3 shadow-2xl animate-in fade-in duration-200">
+                  <RefreshCw className="w-10 h-10 text-blue-400 mx-auto animate-spin" />
+                  <h4 className="text-sm font-extrabold text-white">Simulating Top-Down Strategy for {selectedPair}...</h4>
+                  <p className="text-xs text-slate-400 max-w-md mx-auto">
+                    Fetching historical candle data and analyzing SMC Order Blocks, FVGs & Multi-TF Confluence across historical bars...
+                  </p>
+                </div>
+              )}
+
+              {!backtestResult && !isBacktesting && (
+                <div className="p-12 text-center bg-[#131722] rounded-2xl border border-slate-800/80 text-slate-400 space-y-3 shadow-xl">
+                  <History className="w-12 h-12 text-blue-500/60 mx-auto animate-pulse" />
+                  <h4 className="text-sm font-bold text-white">Ready to Backtest Multi-Timeframe Strategy</h4>
+                  <p className="text-xs text-slate-400 max-w-md mx-auto">
+                    Select a Forex pair and initial capital above, then click <strong>"Run Backtest"</strong> to simulate 15M/1H/4H/1D top-down SMC entries over historical price data.
+                  </p>
+                </div>
+              )}
+
+              {backtestResult?.error && (
+                <div className="p-4 rounded-xl bg-rose-500/10 border border-rose-500/30 text-rose-400 text-xs font-semibold flex items-center gap-2">
+                  <ShieldAlert className="w-4 h-4" />
+                  {backtestResult.error}
+                </div>
+              )}
+
+              {backtestResult && !backtestResult.error && (
+                <div className="space-y-6">
+                  {/* Backtest Stats Grid */}
+                  <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+                    <div className="p-5 rounded-2xl bg-[#131722] border border-slate-800/80 shadow-lg">
+                      <span className="text-xs text-slate-400 font-medium block">BACKTEST WIN RATE</span>
+                      <h3 className="text-3xl font-extrabold text-emerald-400 mt-1">{backtestResult.win_rate_percent}%</h3>
+                      <span className="text-[10px] text-slate-500 font-mono mt-1 block">{backtestResult.wins} Wins / {backtestResult.losses} Losses</span>
+                    </div>
+
+                    <div className="p-5 rounded-2xl bg-[#131722] border border-slate-800/80 shadow-lg">
+                      <span className="text-xs text-slate-400 font-medium block">PROFIT FACTOR</span>
+                      <h3 className="text-3xl font-extrabold text-amber-400 mt-1">{backtestResult.profit_factor}</h3>
+                      <span className="text-[10px] text-slate-500 font-mono mt-1 block">Gross Profit / Gross Loss Ratio</span>
+                    </div>
+
+                    <div className="p-5 rounded-2xl bg-[#131722] border border-slate-800/80 shadow-lg">
+                      <span className="text-xs text-slate-400 font-medium block">NET EQUITY RETURN</span>
+                      <h3 className={`text-3xl font-extrabold mt-1 ${backtestResult.net_pnl_usd >= 0 ? "text-emerald-400" : "text-rose-400"}`}>
+                        +{backtestResult.pnl_percent}% (${backtestResult.net_pnl_usd})
+                      </h3>
+                      <span className="text-[10px] text-slate-500 font-mono mt-1 block">Final: ${backtestResult.final_capital}</span>
+                    </div>
+
+                    <div className="p-5 rounded-2xl bg-[#131722] border border-slate-800/80 shadow-lg">
+                      <span className="text-xs text-slate-400 font-medium block">MAX DRAWDOWN</span>
+                      <h3 className="text-3xl font-extrabold text-rose-400 mt-1">{backtestResult.max_drawdown_percent}%</h3>
+                      <span className="text-[10px] text-slate-500 font-mono mt-1 block">Peak-to-Trough Peak Decline</span>
+                    </div>
+                  </div>
+
+                  {/* Backtest Executed Trade Logs */}
+                  {(() => {
+                    const allTrades = backtestResult.trades || [];
+                    const totalTrades = allTrades.length;
+                    const pageSize = backtestPageSize === -1 ? totalTrades : backtestPageSize;
+                    const totalPages = Math.ceil(totalTrades / (pageSize || 1)) || 1;
+                    const currPage = Math.min(backtestPage, totalPages);
+                    const startIdx = (currPage - 1) * pageSize;
+                    const visibleTrades = allTrades.slice(startIdx, startIdx + pageSize);
+
+                    return (
+                      <div className="bg-[#131722] p-6 rounded-2xl border border-slate-800/80 shadow-2xl space-y-4">
+                        <div className="flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4">
+                          <div>
+                            <h4 className="text-xs font-bold text-slate-300 uppercase tracking-wider">
+                              All Simulated Trade Executions ({backtestResult.symbol})
+                            </h4>
+                            <p className="text-[11px] text-slate-400 mt-0.5">
+                              Showing {totalTrades === 0 ? 0 : startIdx + 1} - {Math.min(startIdx + pageSize, totalTrades)} of {totalTrades} total trades
+                            </p>
+                          </div>
+
+                          <div className="flex items-center gap-3">
+                            <div className="flex items-center gap-1.5 text-xs text-slate-400">
+                              <span>Per Page:</span>
+                              <select
+                                value={backtestPageSize}
+                                onChange={(e) => { setBacktestPageSize(Number(e.target.value)); setBacktestPage(1); }}
+                                className="bg-slate-900 border border-slate-700 text-white rounded-lg px-2 py-1 font-bold text-xs"
+                              >
+                                <option value={15}>15</option>
+                                <option value={30}>30</option>
+                                <option value={50}>50</option>
+                                <option value={-1}>All ({totalTrades})</option>
+                              </select>
+                            </div>
+
+                            <div className="flex items-center gap-1">
+                              <button
+                                onClick={() => setBacktestPage(p => Math.max(1, p - 1))}
+                                disabled={currPage <= 1}
+                                className="px-2.5 py-1 bg-slate-900 hover:bg-slate-800 text-slate-300 disabled:opacity-40 rounded-lg border border-slate-700 text-xs font-bold transition cursor-pointer"
+                              >
+                                Prev
+                              </button>
+                              <span className="text-xs font-bold text-slate-300 px-2 font-mono">
+                                {currPage} / {totalPages}
+                              </span>
+                              <button
+                                onClick={() => setBacktestPage(p => Math.min(totalPages, p + 1))}
+                                disabled={currPage >= totalPages}
+                                className="px-2.5 py-1 bg-slate-900 hover:bg-slate-800 text-slate-300 disabled:opacity-40 rounded-lg border border-slate-700 text-xs font-bold transition cursor-pointer"
+                              >
+                                Next
+                              </button>
+                            </div>
+                          </div>
+                        </div>
+
+                        <div className="overflow-x-auto">
+                          <table className="w-full text-left border-collapse text-xs">
+                            <thead>
+                              <tr className="border-b border-slate-800 text-[11px] font-bold uppercase text-slate-400 tracking-wider">
+                                <th className="py-3 px-4">#</th>
+                                <th className="py-3 px-4">Date / Time</th>
+                                <th className="py-3 px-4">Direction</th>
+                                <th className="py-3 px-4">Entry</th>
+                                <th className="py-3 px-4">Stop Loss</th>
+                                <th className="py-3 px-4">Take Profit</th>
+                                <th className="py-3 px-4">Outcome</th>
+                                <th className="py-3 px-4 text-right">PnL ($)</th>
+                              </tr>
+                            </thead>
+                            <tbody className="divide-y divide-slate-800/60 font-medium">
+                              {visibleTrades.map((tr: any, idx: number) => (
+                                <tr key={startIdx + idx} className="hover:bg-slate-900/50 transition">
+                                  <td className="py-3 px-4 font-mono text-slate-500">{startIdx + idx + 1}</td>
+                                  <td className="py-3 px-4 font-mono text-slate-400">{tr.timestamp}</td>
+                                  <td className="py-3 px-4">
+                                    <span className={`px-2 py-0.5 rounded font-bold text-[11px] ${tr.direction === 'BUY' ? 'bg-emerald-500/20 text-emerald-400' : 'bg-rose-500/20 text-rose-400'}`}>
+                                      {tr.direction}
+                                    </span>
+                                  </td>
+                                  <td className="py-3 px-4 font-mono text-slate-200">{tr.entry.toFixed(5)}</td>
+                                  <td className="py-3 px-4 font-mono text-rose-400">{tr.sl.toFixed(5)}</td>
+                                  <td className="py-3 px-4 font-mono text-emerald-400">{tr.tp.toFixed(5)}</td>
+                                  <td className="py-3 px-4">
+                                    <span className={`px-2 py-0.5 rounded font-bold text-[11px] ${tr.outcome === 'WIN' ? 'bg-emerald-500/20 text-emerald-400' : 'bg-rose-500/20 text-rose-400'}`}>
+                                      {tr.outcome}
+                                    </span>
+                                  </td>
+                                  <td className={`py-3 px-4 text-right font-mono font-bold ${tr.pnl > 0 ? "text-emerald-400" : tr.pnl < 0 ? "text-rose-400" : "text-slate-400"}`}>
+                                    ${tr.pnl}
+                                  </td>
+                                </tr>
+                              ))}
+                            </tbody>
+                          </table>
+                        </div>
+                      </div>
+                    );
+                  })()}
+                </div>
+              )}
+            </div>
+          )}
+
+          {/* ================= TAB 7: STRATEGY SETTINGS ================= */}
           {activeNavTab === "settings" && (
             <div className="space-y-6 max-w-4xl">
               <div className="bg-[#131722] p-6 rounded-2xl border border-slate-800/80 space-y-6 shadow-2xl">

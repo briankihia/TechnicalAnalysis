@@ -27,7 +27,7 @@ class DataFetcher:
             print(f"[ERROR] Failed to fetch data for {symbol} ({interval}): {e}")
             return None
 
-    def fetch_all_timeframes(self, symbol: str) -> Dict[str, pd.DataFrame]:
+    def fetch_all_timeframes(self, symbol: str, period: str = "1mo") -> Dict[str, pd.DataFrame]:
         """
         Fetches 4 key timeframes required for Day Trading analysis:
         1D (Daily), 4H (Resampled from 1H), 1H (1-Hour), and 15M (15-Minute Execution).
@@ -35,8 +35,8 @@ class DataFetcher:
         """
         tf_data = {}
 
-        # 1. Fetch 15M Execution Data (Last 1 month)
-        df_15m = self.get_forex_data(symbol, period="1mo", interval="15m")
+        # 1. Fetch 15M Execution Data (Dynamic period)
+        df_15m = self.get_forex_data(symbol, period=period, interval="15m")
         if df_15m is not None and not df_15m.empty:
             tf_data['15m'] = df_15m
 

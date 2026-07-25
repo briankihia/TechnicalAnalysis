@@ -209,14 +209,41 @@ class ChartPlotter:
 
         ax.legend(facecolor='#1e222d', edgecolor='#2a2e39', labelcolor='white', loc='lower left', fontsize=7)
 
+        # -------------------------------------------------------------
+        # DYNAMIC Y-AXIS LIMITS & FORMATTING (Prevents Flat Candles)
+        # -------------------------------------------------------------
+        p_high = float(plot_df['High'].max())
+        p_low = float(plot_df['Low'].min())
+        p_diff = p_high - p_low
+        if p_diff <= 0:
+            p_diff = p_high * 0.001 if p_high > 0 else 0.01
+
+        y_min = p_low - (0.18 * p_diff)
+        y_max = p_high + (0.18 * p_diff)
+
+        # Include SL/TP in Y-limits ONLY if there is an active BUY/SELL signal and levels are close
+        if signal and getattr(signal, 'direction', 'NEUTRAL') in ['BUY', 'SELL']:
+            sl_val = getattr(signal, 'stop_loss', None)
+            tp_val = getattr(signal, 'take_profit', None)
+            if sl_val and abs(sl_val - p_low) / p_low < 0.015:
+                y_min = min(y_min, sl_val - (0.05 * p_diff))
+            if tp_val and abs(tp_val - p_high) / p_high < 0.015:
+                y_max = max(y_max, tp_val + (0.05 * p_diff))
+
+        ax.set_ylim(y_min, y_max)
+        
+        # Format Y-axis ticks cleanly to 5 decimal places
+        from matplotlib.ticker import FormatStrFormatter
+        ax.yaxis.set_major_formatter(FormatStrFormatter('%.5f'))
+
     @classmethod
     def plot_single_tf_chart(cls, symbol: str, df: pd.DataFrame, tf_label: str, signal=None, pattern_info: dict = None, output_dir: str = "charts") -> str:
         """Plots a single timeframe chart diagram with specific annotations for that timeframe."""
         os.makedirs(output_dir, exist_ok=True)
         clean_symbol = symbol.replace("=X", "").replace("=F", "")
         
-        # Tailored zoom window per timeframe
-        zoom = 35 if tf_label.lower() == '15m' else (40 if tf_label.lower() in ['1h', '4h'] else 45)
+        # Tailored zoom window per timeframe (55 bars for 15M gives optimal candle detail)
+        zoom = 55 if tf_label.lower() == '15m' else (50 if tf_label.lower() in ['1h', '4h'] else 60)
         plot_df = df.tail(zoom).copy()
 
         # Extract timeframe reason from signal if present
@@ -247,9 +274,9 @@ class ChartPlotter:
         os.makedirs(output_dir, exist_ok=True)
         clean_symbol = symbol.replace("=X", "").replace("=F", "")
 
-        fig, axes = plt.subplots(2, 2, figsize=(18, 11), facecolor='#131722')
         verdict_str = getattr(signal, 'verdict', '4-TIMEFRAME DAY TRADE CONFLUENCE') if signal else '4-TIMEFRAME ANALYSIS'
-        fig.suptitle(f"{clean_symbol} — {verdict_str}", color='white', fontsize=13, weight='bold', y=0.985)
+        clean_verdict = ''.join([c for c in verdict_str if ord(c) < 128]).strip()
+        fig.suptitle(f"{clean_symbol} — {clean_verdict}", color='white', fontsize=13, weight='bold', y=0.985)
 
         tfs = [("1d", "1D Macro Trend", axes[0, 0]), 
                ("4h", "4H Market Structure", axes[0, 1]), 
@@ -262,7 +289,7 @@ class ChartPlotter:
         for tf_key, title, ax in tfs:
             df = tf_dfs.get(tf_key)
             if df is not None and not df.empty:
-                zoom = 35 if tf_key == '15m' else 40
+                zoom = 55 if tf_key == '15m' else (50 if tf_key in ['1h', '4h'] else 60)
                 plot_df = df.tail(zoom).copy()
                 reason_text = tf_reasons.get(tf_key.upper(), '')
                 cls._draw_candlesticks_on_ax(

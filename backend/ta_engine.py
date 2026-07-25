@@ -251,3 +251,316 @@ class TechnicalAnalysisEngine:
             "bullish_pinbar": is_bullish_pinbar,
             "bearish_pinbar": is_bearish_pinbar
         }
+
+    # =========================================================================
+    # SMART MONEY CONCEPTS (SMC) ENGINE
+    # =========================================================================
+
+    @staticmethod
+    def detect_fair_value_gaps(df: pd.DataFrame, min_gap_pct: float = 0.0005) -> list[dict]:
+        """
+        Detects Bullish and Bearish Fair Value Gaps (FVGs / Imbalances) across candles.
+        A Bullish FVG occurs when Candle(i)'s Low > Candle(i-2)'s High.
+        A Bearish FVG occurs when Candle(i)'s High < Candle(i-2)'s Low.
+        """
+        fvgs = []
+        n = len(df)
+        if n < 3:
+            return fvgs
+
+        for i in range(2, n):
+            c1_high = df['High'].iloc[i - 2]
+            c1_low = df['Low'].iloc[i - 2]
+            c3_high = df['High'].iloc[i]
+            c3_low = df['Low'].iloc[i]
+            curr_close = df['Close'].iloc[-1]
+
+            # Bullish FVG
+            if c3_low > c1_high:
+                gap_size = c3_low - c1_high
+                gap_pct = gap_size / c1_high
+                if gap_pct >= min_gap_pct:
+                    # Check mitigation: did any candle after i dip into the gap?
+                    mitigated = False
+                    if i < n - 1:
+                        subsequent_lows = df['Low'].iloc[i + 1:]
+                        if (subsequent_lows <= c1_high).any():
+                            mitigated = True
+
+                    fvgs.append({
+                        "type": "BULLISH_FVG",
+                        "idx": i - 1,  # Impulsive middle candle
+                        "time": df.index[i - 1],
+                        "bottom": c1_high,
+                        "top": c3_low,
+                        "size": gap_size,
+                        "mitigated": mitigated,
+                        "active": not mitigated and curr_close >= (c1_high * 0.998)
+                    })
+
+            # Bearish FVG
+            elif c3_high < c1_low:
+                gap_size = c1_low - c3_high
+                gap_pct = gap_size / c1_low
+                if gap_pct >= min_gap_pct:
+                    mitigated = False
+                    if i < n - 1:
+                        subsequent_highs = df['High'].iloc[i + 1:]
+                        if (subsequent_highs >= c1_low).any():
+                            mitigated = True
+
+                    fvgs.append({
+                        "type": "BEARISH_FVG",
+                        "idx": i - 1,
+                        "time": df.index[i - 1],
+                        "bottom": c3_high,
+                        "top": c1_low,
+                        "size": gap_size,
+                        "mitigated": mitigated,
+                        "active": not mitigated and curr_close <= (c1_low * 1.002)
+                    })
+
+        return fvgs
+
+    @staticmethod
+    def detect_order_blocks(df: pd.DataFrame, pivots: list[dict] = None) -> list[dict]:
+        """
+        Detects Bullish and Bearish Order Blocks (OB).
+        Bullish OB: The last bearish candle before a strong upward expansion that breaks structure.
+        Bearish OB: The last bullish candle before a strong downward expansion that breaks structure.
+        """
+        obs = []
+        n = len(df)
+        if n < 5:
+            return obs
+
+        avg_body = abs(df['Close'] - df['Open']).mean()
+
+        for i in range(2, n - 2):
+            open_price = df['Open'].iloc[i]
+            close_price = df['Close'].iloc[i]
+            high_price = df['High'].iloc[i]
+            low_price = df['Low'].iloc[i]
+            curr_close = df['Close'].iloc[-1]
+
+            # Next 2 candles momentum check
+            next_close_diff = df['Close'].iloc[i + 2] - close_price
+
+            # Bullish Order Block (Red candle before strong green push)
+            if close_price < open_price and next_close_diff > (1.8 * avg_body):
+                # Check if unmitigated
+                subsequent_lows = df['Low'].iloc[i + 1:]
+                mitigated = (subsequent_lows < low_price).any()
+
+                obs.append({
+                    "type": "BULLISH_OB",
+                    "idx": i,
+                    "time": df.index[i],
+                    "top": max(open_price, close_price),
+                    "bottom": low_price,
+                    "mitigated": mitigated,
+                    "active": not mitigated and curr_close >= (low_price * 0.995)
+                })
+
+            # Bearish Order Block (Green candle before strong red drop)
+            elif close_price > open_price and next_close_diff < (-1.8 * avg_body):
+                subsequent_highs = df['High'].iloc[i + 1:]
+                mitigated = (subsequent_highs > high_price).any()
+
+                obs.append({
+                    "type": "BEARISH_OB",
+                    "idx": i,
+                    "time": df.index[i],
+                    "top": high_price,
+                    "bottom": min(open_price, close_price),
+                    "mitigated": mitigated,
+                    "active": not mitigated and curr_close <= (high_price * 1.005)
+                })
+
+        return obs
+
+    @staticmethod
+    def detect_bos_choch(df: pd.DataFrame, pivots: list[dict]) -> dict:
+        """
+        Identifies Break of Structure (BOS) and Change of Character (CHoCH) events.
+        """
+        bos_events = []
+        choch_events = []
+
+        if len(pivots) < 4:
+            return {"bos": bos_events, "choch": choch_events, "last_event": None}
+
+        high_pivots = [p for p in pivots if p['type'] == 'HIGH']
+        low_pivots = [p for p in pivots if p['type'] == 'LOW']
+
+        last_close = df['Close'].iloc[-1]
+
+        # Evaluate last high and low pivots
+        if high_pivots:
+            last_high_p = high_pivots[-1]
+            prev_high_p = high_pivots[-2] if len(high_pivots) > 1 else None
+
+            # Bullish BOS: Price broke above previous swing high in uptrend
+            if last_close > last_high_p['price']:
+                bos_events.append({
+                    "type": "BULLISH_BOS",
+                    "price": last_high_p['price'],
+                    "pivot_idx": last_high_p['idx'],
+                    "desc": f"Broke structure high at {last_high_p['price']:.5f}"
+                })
+
+        if low_pivots:
+            last_low_p = low_pivots[-1]
+            prev_low_p = low_pivots[-2] if len(low_pivots) > 1 else None
+
+            # Bearish BOS: Price broke below previous swing low in downtrend
+            if last_close < last_low_p['price']:
+                bos_events.append({
+                    "type": "BEARISH_BOS",
+                    "price": last_low_p['price'],
+                    "pivot_idx": last_low_p['idx'],
+                    "desc": f"Broke structure low at {last_low_p['price']:.5f}"
+                })
+
+        # CHoCH (Change of Character): Trend Reversal Signals
+        if len(high_pivots) >= 2 and len(low_pivots) >= 2:
+            # Bullish CHoCH: Higher High after Lower Low sequence
+            if high_pivots[-1]['price'] > high_pivots[-2]['price'] and low_pivots[-2]['price'] < (high_pivots[-2]['price'] * 0.99):
+                choch_events.append({
+                    "type": "BULLISH_CHOCH",
+                    "price": high_pivots[-1]['price'],
+                    "desc": "Bullish Change of Character (Structure Reversal)"
+                })
+            # Bearish CHoCH: Lower Low after Higher High sequence
+            if low_pivots[-1]['price'] < low_pivots[-2]['price'] and high_pivots[-2]['price'] > (low_pivots[-2]['price'] * 1.01):
+                choch_events.append({
+                    "type": "BEARISH_CHOCH",
+                    "price": low_pivots[-1]['price'],
+                    "desc": "Bearish Change of Character (Structure Reversal)"
+                })
+
+        last_evt = None
+        if choch_events:
+            last_evt = choch_events[-1]
+        elif bos_events:
+            last_evt = bos_events[-1]
+
+        return {
+            "bos": bos_events,
+            "choch": choch_events,
+            "last_event": last_evt
+        }
+
+    @staticmethod
+    def detect_liquidity_sweeps(df: pd.DataFrame, pivots: list[dict]) -> dict:
+        """
+        Detects Buy-Side Liquidity (BSL) and Sell-Side Liquidity (SSL) sweeps.
+        A sweep occurs when a wick breaks past a major swing pivot but the candle closes inside.
+        """
+        sweeps = []
+        if len(df) < 5 or not pivots:
+            return {"sweeps": sweeps, "recent_sweep": None}
+
+        high_pivots = [p for p in pivots if p['type'] == 'HIGH']
+        low_pivots = [p for p in pivots if p['type'] == 'LOW']
+
+        recent_bars = df.iloc[-10:]
+        for idx_val, row in recent_bars.iterrows():
+            bar_idx = df.index.get_loc(idx_val)
+
+            # BSL Sweep (Wick above High Pivot, Close below)
+            for hp in high_pivots:
+                if bar_idx > hp['idx'] and row['High'] > hp['price'] and row['Close'] < hp['price']:
+                    sweeps.append({
+                        "type": "BUY_SIDE_LIQUIDITY_SWEEP",
+                        "time": idx_val,
+                        "level": hp['price'],
+                        "wick_high": row['High'],
+                        "desc": f"Buy-Side Liquidity Swept at {hp['price']:.5f}"
+                    })
+
+            # SSL Sweep (Wick below Low Pivot, Close above)
+            for lp in low_pivots:
+                if bar_idx > lp['idx'] and row['Low'] < lp['price'] and row['Close'] > lp['price']:
+                    sweeps.append({
+                        "type": "SELL_SIDE_LIQUIDITY_SWEEP",
+                        "time": idx_val,
+                        "level": lp['price'],
+                        "wick_low": row['Low'],
+                        "desc": f"Sell-Side Liquidity Swept at {lp['price']:.5f}"
+                    })
+
+        return {
+            "sweeps": sweeps,
+            "recent_sweep": sweeps[-1] if sweeps else None
+        }
+
+    @staticmethod
+    def calculate_premium_discount(df: pd.DataFrame, pivots: list[dict] = None) -> dict:
+        """
+        Calculates Premium, Discount, and Equilibrium levels based on recent market swing range.
+        """
+        if len(df) < 20:
+            return {"zone": "NEUTRAL", "equilibrium": 0, "range_high": 0, "range_low": 0}
+
+        recent_df = df.iloc[-60:]
+        range_high = float(recent_df['High'].max())
+        range_low = float(recent_df['Low'].min())
+        equilibrium = (range_high + range_low) / 2.0
+        curr_price = float(df['Close'].iloc[-1])
+
+        range_span = range_high - range_low
+        if range_span <= 0:
+            return {"zone": "NEUTRAL", "equilibrium": equilibrium, "range_high": range_high, "range_low": range_low}
+
+        price_percentile = (curr_price - range_low) / range_span
+
+        if price_percentile < 0.45:
+            zone = "DISCOUNT"
+        elif price_percentile > 0.55:
+            zone = "PREMIUM"
+        else:
+            zone = "EQUILIBRIUM"
+
+        return {
+            "zone": zone,
+            "equilibrium": equilibrium,
+            "range_high": range_high,
+            "range_low": range_low,
+            "percentile": round(price_percentile * 100, 1)
+        }
+
+    @classmethod
+    def analyze_smc(cls, df: pd.DataFrame, pivots: list[dict] = None) -> dict:
+        """
+        Executes complete Smart Money Concepts (SMC) analysis suite for a given timeframe dataframe.
+        """
+        if pivots is None:
+            pivots = cls.detect_pivots(df, window=3)
+
+        fvgs = cls.detect_fair_value_gaps(df)
+        active_fvgs = [f for f in fvgs if f['active']]
+
+        obs = cls.detect_order_blocks(df, pivots)
+        active_obs = [o for o in obs if o['active']]
+
+        structure = cls.detect_bos_choch(df, pivots)
+        liquidity = cls.detect_liquidity_sweeps(df, pivots)
+        prem_disc = cls.calculate_premium_discount(df, pivots)
+
+        return {
+            "active_fvgs": active_fvgs,
+            "active_obs": active_obs,
+            "structure": structure,
+            "liquidity": liquidity,
+            "premium_discount": prem_disc,
+            "summary": {
+                "has_bullish_ob": any(o['type'] == 'BULLISH_OB' for o in active_obs),
+                "has_bearish_ob": any(o['type'] == 'BEARISH_OB' for o in active_obs),
+                "has_bullish_fvg": any(f['type'] == 'BULLISH_FVG' for f in active_fvgs),
+                "has_bearish_fvg": any(f['type'] == 'BEARISH_FVG' for f in active_fvgs),
+                "zone": prem_disc.get('zone', 'NEUTRAL'),
+                "last_structure_event": structure.get('last_event', {}).get('type') if structure.get('last_event') else None
+            }
+        }
+

@@ -2,7 +2,7 @@ import os
 import asyncio
 import pandas as pd
 from datetime import datetime
-from typing import Optional, List, Dict
+from typing import Optional, List, Dict, Any
 from contextlib import asynccontextmanager
 
 from fastapi import FastAPI, BackgroundTasks, Query, HTTPException
@@ -71,6 +71,7 @@ class SignalModel(BaseModel):
     pattern: Optional[str]
     timeframe: str
     chart_url: Optional[str]
+    smc_info: Optional[Dict[str, Any]] = None
     timestamp: str
 
 class ScanResponseModel(BaseModel):
@@ -82,7 +83,7 @@ class ScanResponseModel(BaseModel):
 
 # --- Core Business Logic ---
 def execute_market_scan() -> List[dict]:
-    """Executes 4-timeframe market data retrieval, pattern recognition, diagram plotting for all pairs, and signal generation."""
+    """Executes 4-timeframe market data retrieval, pattern recognition, 4-TF diagram plotting, and signal generation."""
     STATE["is_scanning"] = True
     fetcher = DataFetcher()
     engine = StrategyEngine()
@@ -125,9 +126,8 @@ def execute_market_scan() -> List[dict]:
 
             # 2. Evaluate Strategy Signals across all 4 timeframes
             signals = engine.evaluate_multi_timeframe(symbol, tf_dfs)
-            pair_chart_url = None
 
-            # Always generate a chart diagram for the pair on 15M Execution
+            # 3. Generate 4-Timeframe Diagrams + Composite 2x2 Grid Diagram
             try:
                 dummy_signal = signals[0] if signals else type('Signal', (), {
                     'symbol': symbol,
@@ -139,17 +139,12 @@ def execute_market_scan() -> List[dict]:
                     'pattern_info': None
                 })()
 
-                chart_path = ChartPlotter.plot_signal_chart(
-                    symbol, 
-                    df_15m, 
-                    dummy_signal, 
-                    pattern_info=getattr(dummy_signal, 'pattern_info', None)
-                )
-                filename = os.path.basename(chart_path)
-                pair_chart_url = f"/charts/{filename}"
-                pair_diagrams[clean_symbol] = pair_chart_url
+                tf_urls = ChartPlotter.generate_all_diagrams_for_symbol(symbol, tf_dfs, dummy_signal)
+                pair_diagrams[clean_symbol] = tf_urls
+                pair_chart_url = tf_urls.get('grid') or tf_urls.get('15m')
             except Exception as e:
-                print(f"[WARN] Failed to plot chart diagram for {symbol}: {e}")
+                print(f"[WARN] Failed to plot 4-timeframe diagrams for {symbol}: {e}")
+                pair_chart_url = None
 
             watchlist_data[clean_symbol] = {
                 "symbol": symbol,
@@ -186,6 +181,7 @@ def execute_market_scan() -> List[dict]:
                     "pattern": signal.pattern_info['pattern'] if signal.pattern_info else None,
                     "timeframe": config.EXECUTION_TIMEFRAME,
                     "chart_url": pair_chart_url,
+                    "smc_info": getattr(signal, 'smc_info', {}),
                     "timestamp": datetime.now().isoformat()
                 }
                 new_signals.append(sig_dict)
@@ -201,7 +197,6 @@ def execute_market_scan() -> List[dict]:
 
 # --- Background Async Loop ---
 async def periodic_scan_loop():
-    """Background task running market scans asynchronously at configured intervals."""
     print(f"[FASTAPI BACKGROUND WORKER] Started periodic scanner loop (Interval: {config.SCAN_INTERVAL_MINUTES} mins).")
     while True:
         try:
@@ -229,7 +224,7 @@ async def lifespan(app: FastAPI):
 # --- Unified FastAPI Application Initialization ---
 app = FastAPI(
     title="QUANT-FX | 4-Timeframe Day Trading & Technical Analysis API",
-    description="Unified backend API serving 4-timeframe day trading signals, verdicts, and early exit scenarios.",
+    description="Unified backend API serving 4-timeframe day trading signals, verdicts, and 4TF diagrams.",
     version="2.0.0",
     lifespan=lifespan,
     docs_url="/docs",

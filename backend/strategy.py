@@ -17,7 +17,8 @@ class Signal:
         timeframe_reasons: Optional[Dict[str, str]] = None,
         early_exit_scenarios: Optional[List[Dict[str, str]]] = None,
         pattern_info: Optional[dict] = None, 
-        chart_path: Optional[str] = None
+        chart_path: Optional[str] = None,
+        smc_info: Optional[dict] = None
     ):
         self.symbol = symbol
         self.direction = direction.upper()  # 'BUY' or 'SELL'
@@ -31,6 +32,7 @@ class Signal:
         self.early_exit_scenarios = early_exit_scenarios or []
         self.pattern_info = pattern_info
         self.chart_path = chart_path
+        self.smc_info = smc_info or {}
 
         # Directional Validation Guard: Ensure SL & TP are strictly valid relative to Entry Price
         default_offset = 0.0020 if self.price < 10 else 0.50
@@ -90,6 +92,7 @@ class StrategyEngine:
         m_pat = self.ta.detect_m_pattern(df, pivots)
         candlestick = self.ta.detect_candlestick_patterns(df)
         divergence = self.ta.detect_rsi_divergence(df, pivots)
+        smc_analysis = self.ta.analyze_smc(df, pivots)
 
         bias = "NEUTRAL"
         reasons = []
@@ -120,6 +123,23 @@ class StrategyEngine:
         elif candlestick.get("bearish_pinbar") or candlestick.get("bearish_engulfing"):
             reasons.append("Bearish Rejection Candle")
 
+        # SMC Factors
+        smc_summ = smc_analysis.get('summary', {})
+        if smc_summ.get('has_bullish_ob'):
+            reasons.append("Active Bullish Order Block (OB)")
+        if smc_summ.get('has_bearish_ob'):
+            reasons.append("Active Bearish Order Block (OB)")
+        if smc_summ.get('has_bullish_fvg'):
+            reasons.append("Unmitigated Bullish FVG Imbalance")
+        if smc_summ.get('has_bearish_fvg'):
+            reasons.append("Unmitigated Bearish FVG Imbalance")
+        if smc_summ.get('last_structure_event'):
+            reasons.append(f"SMC Structure: {smc_summ['last_structure_event']}")
+
+        zone = smc_summ.get('zone')
+        if zone in ['DISCOUNT', 'PREMIUM']:
+            reasons.append(f"Price in {zone} Zone")
+
         summary_reason = f"{tf_label} ({bias}): " + "; ".join(reasons) if reasons else f"{tf_label}: Neutral Structure"
 
         return {
@@ -132,12 +152,14 @@ class StrategyEngine:
             "m_pattern": m_pat,
             "candlestick": candlestick,
             "divergence": divergence,
+            "smc": smc_analysis,
             "reason": summary_reason
         }
 
     def evaluate_multi_timeframe(self, symbol: str, tf_dfs: Dict[str, pd.DataFrame]) -> list[Signal]:
         """
         Synthesizes 1D, 4H, 1H, and 15M data to produce day trading setups on the 15M timeframe.
+        Now includes full Smart Money Concepts (SMC) confluence integration.
         """
         df_1d = tf_dfs.get('1d')
         df_4h = tf_dfs.get('4h')
@@ -165,12 +187,38 @@ class StrategyEngine:
         signals = []
         w_pat_15m = tf_15m_info['w_pattern']
         m_pat_15m = tf_15m_info['m_pattern']
-        pats_15m = tf_15m_info['candlestick']
+        smc_15m = tf_15m_info.get('smc', {})
+        smc_4h = tf_4h_info.get('smc', {})
+
+        # Count active SMC Confluence points
+        smc_bullish_points = 0
+        smc_bearish_points = 0
+
+        if smc_15m.get('summary', {}).get('has_bullish_ob'): smc_bullish_points += 1
+        if smc_15m.get('summary', {}).get('has_bullish_fvg'): smc_bullish_points += 1
+        if smc_15m.get('summary', {}).get('zone') == 'DISCOUNT': smc_bullish_points += 1
+        if smc_4h.get('summary', {}).get('has_bullish_ob'): smc_bullish_points += 1
+
+        if smc_15m.get('summary', {}).get('has_bearish_ob'): smc_bearish_points += 1
+        if smc_15m.get('summary', {}).get('has_bearish_fvg'): smc_bearish_points += 1
+        if smc_15m.get('summary', {}).get('zone') == 'PREMIUM': smc_bearish_points += 1
+        if smc_4h.get('summary', {}).get('has_bearish_ob'): smc_bearish_points += 1
+
+        # Combine SMC info to pass to Signal
+        composite_smc = {
+            "15m_smc": smc_15m,
+            "4h_smc": smc_4h,
+            "bullish_points": smc_bullish_points,
+            "bearish_points": smc_bearish_points,
+            "active_ob": smc_15m.get('summary', {}).get('has_bullish_ob') or smc_15m.get('summary', {}).get('has_bearish_ob'),
+            "active_fvg": smc_15m.get('summary', {}).get('has_bullish_fvg') or smc_15m.get('summary', {}).get('has_bearish_fvg'),
+            "zone": smc_15m.get('summary', {}).get('zone', 'NEUTRAL')
+        }
 
         # -------------------------------------------------------------
-        # DAY TRADE BUY SETUPS (15M Execution)
+        # DAY TRADE BUY SETUPS (15M Execution + SMC)
         # -------------------------------------------------------------
-        if (bullish_count >= 2 and bearish_count == 0) or w_pat_15m or (bullish_count >= 3):
+        if (bullish_count >= 2 and bearish_count == 0) or w_pat_15m or (bullish_count >= 3) or (smc_bullish_points >= 2 and bearish_count <= 1):
             direction = "BUY"
             sl = price - (1.5 * atr_15m)
             tp = price + (3.0 * atr_15m)
@@ -180,18 +228,18 @@ class StrategyEngine:
                 sl = w_pat_15m['stop_loss']
                 tp = w_pat_15m['take_profit']
 
-            # Confluence Rating & Verdict
-            if bullish_count == 4:
-                grade = "Grade A+ (4/4 TF Aligned)"
-                verdict = "🔥 HIGH CONFLUENCE BUY — PERFECT DAY TRADE SETUP (15M)"
-            elif bullish_count == 3:
-                grade = "Grade A (3/4 TF Aligned)"
+            # Confluence Rating & Verdict incorporating SMC
+            total_score = bullish_count + (1 if smc_bullish_points >= 2 else 0)
+            if total_score >= 4:
+                grade = f"Grade A+ ({bullish_count}/4 TF + {smc_bullish_points} SMC Confluences)"
+                verdict = "🔥 HIGH CONFLUENCE BUY — SMC + MULTI-TF ALIGNED SETUP (15M)"
+            elif total_score >= 3:
+                grade = f"Grade A ({bullish_count}/4 TF + {smc_bullish_points} SMC Confluences)"
                 verdict = "🟢 STRONG CONFLUENCE BUY — HIGH PROBABILITY DAY TRADE"
             else:
-                grade = "Grade B (2/4 TF Aligned)"
-                verdict = "⚡ MODERATE CONFLUENCE BUY — SCALPER SETUP"
+                grade = f"Grade B ({bullish_count}/4 TF + {smc_bullish_points} SMC Confluences)"
+                verdict = "⚡ MODERATE CONFLUENCE BUY — SMC SCALPER SETUP"
 
-            # Per-Timeframe Reasons Map
             tf_reasons = {
                 "1D": tf_1d_info['reason'],
                 "4H": tf_4h_info['reason'],
@@ -199,7 +247,6 @@ class StrategyEngine:
                 "15M": tf_15m_info['reason']
             }
 
-            # Early Exit & Risk Invalidation Scenarios
             scenarios = [
                 {
                     "name": "Structural Invalidation (Hard Stop)",
@@ -207,14 +254,14 @@ class StrategyEngine:
                     "action": "Exit trade immediately — 15M Market Structure Broken."
                 },
                 {
+                    "name": "SMC Order Block Mitigation",
+                    "trigger": "15M price breaks below active Bullish Order Block level",
+                    "action": "Close trade early — Institutional support invalidated."
+                },
+                {
                     "name": "EMA Momentum Loss",
                     "trigger": "15M EMA 20 crosses below EMA 50 after entry",
                     "action": "Move Stop Loss to Breakeven or take 50% partial profits."
-                },
-                {
-                    "name": "HTF Resistance Rejection",
-                    "trigger": "1H RSI exceeds 70 or hits key overhead resistance",
-                    "action": "Tighten trailing stop to lock in profits."
                 },
                 {
                     "name": "Trade Stagnation Rule",
@@ -223,18 +270,18 @@ class StrategyEngine:
                 }
             ]
 
-            summary_reason = f"Day Trade Buy | 15M Trigger with {bullish_count}/4 Timeframe Bullish Alignment"
+            summary_reason = f"Day Trade Buy | 15M Trigger with {bullish_count}/4 TF Alignment & {smc_bullish_points} SMC Confluences"
             signals.append(Signal(
                 symbol, direction, price, sl, tp, summary_reason,
                 confluence_score=grade, verdict=verdict,
                 timeframe_reasons=tf_reasons, early_exit_scenarios=scenarios,
-                pattern_info=pattern_info
+                pattern_info=pattern_info, smc_info=composite_smc
             ))
 
         # -------------------------------------------------------------
-        # DAY TRADE SELL SETUPS (15M Execution)
+        # DAY TRADE SELL SETUPS (15M Execution + SMC)
         # -------------------------------------------------------------
-        elif (bearish_count >= 2 and bullish_count == 0) or m_pat_15m or (bearish_count >= 3):
+        elif (bearish_count >= 2 and bullish_count == 0) or m_pat_15m or (bearish_count >= 3) or (smc_bearish_points >= 2 and bullish_count <= 1):
             direction = "SELL"
             sl = price + (1.5 * atr_15m)
             tp = price - (3.0 * atr_15m)
@@ -244,16 +291,16 @@ class StrategyEngine:
                 sl = m_pat_15m['stop_loss']
                 tp = m_pat_15m['take_profit']
 
-            # Confluence Rating & Verdict
-            if bearish_count == 4:
-                grade = "Grade A+ (4/4 TF Aligned)"
-                verdict = "🔥 HIGH CONFLUENCE SELL — PERFECT DAY TRADE SETUP (15M)"
-            elif bearish_count == 3:
-                grade = "Grade A (3/4 TF Aligned)"
+            total_score = bearish_count + (1 if smc_bearish_points >= 2 else 0)
+            if total_score >= 4:
+                grade = f"Grade A+ ({bearish_count}/4 TF + {smc_bearish_points} SMC Confluences)"
+                verdict = "🔥 HIGH CONFLUENCE SELL — SMC + MULTI-TF ALIGNED SETUP (15M)"
+            elif total_score >= 3:
+                grade = f"Grade A ({bearish_count}/4 TF + {smc_bearish_points} SMC Confluences)"
                 verdict = "🔴 STRONG CONFLUENCE SELL — HIGH PROBABILITY DAY TRADE"
             else:
-                grade = "Grade B (2/4 TF Aligned)"
-                verdict = "⚡ MODERATE CONFLUENCE SELL — SCALPER SETUP"
+                grade = f"Grade B ({bearish_count}/4 TF + {smc_bearish_points} SMC Confluences)"
+                verdict = "⚡ MODERATE CONFLUENCE SELL — SMC SCALPER SETUP"
 
             tf_reasons = {
                 "1D": tf_1d_info['reason'],
@@ -269,14 +316,14 @@ class StrategyEngine:
                     "action": "Exit trade immediately — 15M Market Structure Broken."
                 },
                 {
+                    "name": "SMC Order Block Mitigation",
+                    "trigger": "15M price breaks above active Bearish Order Block level",
+                    "action": "Close trade early — Institutional resistance invalidated."
+                },
+                {
                     "name": "EMA Bullish Reversal",
                     "trigger": "15M EMA 20 crosses above EMA 50 after entry",
                     "action": "Move Stop Loss to Breakeven or take 50% partial profits."
-                },
-                {
-                    "name": "HTF Support Oversold Bounce",
-                    "trigger": "1H RSI drops below 30 near key support zone",
-                    "action": "Tighten trailing stop to lock in profits."
                 },
                 {
                     "name": "Trade Stagnation Rule",
@@ -285,12 +332,12 @@ class StrategyEngine:
                 }
             ]
 
-            summary_reason = f"Day Trade Sell | 15M Trigger with {bearish_count}/4 Timeframe Bearish Alignment"
+            summary_reason = f"Day Trade Sell | 15M Trigger with {bearish_count}/4 TF Alignment & {smc_bearish_points} SMC Confluences"
             signals.append(Signal(
                 symbol, direction, price, sl, tp, summary_reason,
                 confluence_score=grade, verdict=verdict,
                 timeframe_reasons=tf_reasons, early_exit_scenarios=scenarios,
-                pattern_info=pattern_info
+                pattern_info=pattern_info, smc_info=composite_smc
             ))
 
         return signals

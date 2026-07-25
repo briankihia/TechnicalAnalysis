@@ -62,6 +62,13 @@ interface Signal {
   pattern?: string;
   timeframe: string;
   chart_url?: string;
+  smc_info?: {
+    bullish_points?: number;
+    bearish_points?: number;
+    active_ob?: boolean;
+    active_fvg?: boolean;
+    zone?: string;
+  };
   timestamp: string;
 }
 
@@ -79,8 +86,9 @@ export default function Dashboard() {
   const [status, setStatus] = useState<SystemStatus | null>(null);
   const [watchlist, setWatchlist] = useState<Watchitem[]>([]);
   const [signals, setSignals] = useState<Signal[]>([]);
-  const [pairDiagrams, setPairDiagrams] = useState<Record<string, string>>({});
+  const [pairDiagrams, setPairDiagrams] = useState<Record<string, Record<string, string>>>({});
   const [selectedPair, setSelectedPair] = useState<string>("EURUSD");
+  const [selectedDiagramTF, setSelectedDiagramTF] = useState<"grid" | "1d" | "4h" | "1h" | "15m">("grid");
   const [selectedSignal, setSelectedSignal] = useState<Signal | null>(null);
   const [isScanning, setIsScanning] = useState<boolean>(false);
   const [activeSignalFilter, setActiveSignalFilter] = useState<"ALL" | "BUY" | "SELL">("ALL");
@@ -157,6 +165,14 @@ export default function Dashboard() {
     setIsChartModalOpen(true);
   };
 
+  // Helper to resolve diagram URL for pair + timeframe tab
+  const getDiagramUrl = (symbolKey: string, tf: string = "grid") => {
+    const pairMap = pairDiagrams[symbolKey];
+    if (!pairMap) return null;
+    if (typeof pairMap === "string") return pairMap; // Fallback legacy string
+    return pairMap[tf] || pairMap["grid"] || pairMap["15m"] || null;
+  };
+
   return (
     <div className="flex h-screen bg-[#0b0e14] text-slate-200 font-sans antialiased overflow-hidden selection:bg-blue-600 selection:text-white">
       
@@ -219,7 +235,7 @@ export default function Dashboard() {
               }`}
             >
               <LineChart className="w-4 h-4" />
-              <span>Pattern Diagrams</span>
+              <span>4-TF Diagrams & Grid</span>
             </button>
 
             <button
@@ -272,11 +288,11 @@ export default function Dashboard() {
             <h2 className="text-sm font-bold text-white uppercase tracking-wider">
               {activeNavTab === "overview" && "Dashboard Overview & Live Market Analytics"}
               {activeNavTab === "signals" && "4-Timeframe Day Trade Verdicts & Invalidation Rules"}
-              {activeNavTab === "charts" && "15M Forex Pair Pattern Shape Diagrams"}
+              {activeNavTab === "charts" && "4-Timeframe Diagram Comparison & 2x2 Composite Grid"}
               {activeNavTab === "watchlist" && "Forex Watchlist Quotes & 4H Trend Bias"}
               {activeNavTab === "settings" && "Technical Strategy & Engine Settings"}
             </h2>
-            <p className="text-xs text-slate-400">Day Trading Analysis Engine (15M Trigger + 1H/4H/1D Confluence)</p>
+            <p className="text-xs text-slate-400">Day Trading Analysis Engine (1D, 4H, 1H, 15M Top-Down Confluence)</p>
           </div>
 
           <div className="flex items-center gap-3">
@@ -339,7 +355,7 @@ export default function Dashboard() {
 
                 <div className="p-5 rounded-2xl bg-[#131722] border border-slate-800/80 flex items-center justify-between shadow-lg">
                   <div>
-                    <p className="text-xs text-slate-400 font-medium">Monitored Pairs (15M TF)</p>
+                    <p className="text-xs text-slate-400 font-medium">Monitored Pairs (4 TFs)</p>
                     <h3 className="text-3xl font-extrabold text-white mt-1">{watchlist.length} Pairs</h3>
                   </div>
                   <div className="p-3 bg-amber-500/10 rounded-xl text-amber-400 border border-amber-500/20">
@@ -399,7 +415,7 @@ export default function Dashboard() {
                           <div className="mt-2 text-xs text-slate-400 flex justify-between border-t border-slate-800/80 pt-2">
                             <span>15M RSI: <strong className="text-slate-200">{item.rsi}</strong></span>
                             <span className="text-blue-400 font-semibold flex items-center gap-1">
-                              <Eye className="w-3 h-3" /> Diagram
+                              <Eye className="w-3 h-3" /> 4-TF Diagrams
                             </span>
                           </div>
                         </div>
@@ -536,7 +552,7 @@ export default function Dashboard() {
                               }}
                               className="px-4 py-2 bg-blue-600 hover:bg-blue-500 text-white font-bold text-xs rounded-xl shadow-lg shadow-blue-600/25 transition cursor-pointer flex items-center gap-1.5"
                             >
-                              <Eye className="w-3.5 h-3.5" /> View Diagram
+                              <Eye className="w-3.5 h-3.5" /> View 4-TF Diagrams
                             </button>
                           </div>
                         </div>
@@ -558,6 +574,33 @@ export default function Dashboard() {
                           <div>
                             <span className="text-slate-400 block text-[10px] font-semibold">PATTERN TRIGGER</span>
                             <span className="font-bold text-amber-400 text-xs">{sig.pattern || "Candlestick Breakout"}</span>
+                          </div>
+                        </div>
+
+                        {/* Smart Money Concepts (SMC) Confluence Factors */}
+                        <div className="p-3.5 rounded-xl bg-purple-500/10 border border-purple-500/20 flex flex-wrap items-center justify-between gap-3 text-xs">
+                          <div className="flex items-center gap-2">
+                            <Zap className="w-4 h-4 text-purple-400" />
+                            <span className="font-extrabold text-purple-300 uppercase tracking-wider text-[11px]">Smart Money Concepts (SMC) Confluences:</span>
+                          </div>
+                          <div className="flex flex-wrap items-center gap-2 font-bold">
+                            <span className={`px-2 py-0.5 rounded-lg border text-[11px] ${
+                              sig.smc_info?.active_ob ? 'bg-emerald-500/20 text-emerald-300 border-emerald-500/40' : 'bg-slate-800/80 text-slate-400 border-slate-700'
+                            }`}>
+                              {sig.smc_info?.active_ob ? '⚡ Active Order Block (OB)' : 'No Active OB'}
+                            </span>
+                            <span className={`px-2 py-0.5 rounded-lg border text-[11px] ${
+                              sig.smc_info?.active_fvg ? 'bg-cyan-500/20 text-cyan-300 border-cyan-500/40' : 'bg-slate-800/80 text-slate-400 border-slate-700'
+                            }`}>
+                              {sig.smc_info?.active_fvg ? '🎯 Fair Value Gap (FVG)' : 'No Active FVG'}
+                            </span>
+                            <span className={`px-2 py-0.5 rounded-lg border text-[11px] ${
+                              sig.smc_info?.zone === 'DISCOUNT' ? 'bg-blue-500/20 text-blue-300 border-blue-500/40' :
+                              sig.smc_info?.zone === 'PREMIUM' ? 'bg-rose-500/20 text-rose-300 border-rose-500/40' :
+                              'bg-slate-800/80 text-slate-300 border-slate-700'
+                            }`}>
+                              🌐 Market Zone: {sig.smc_info?.zone || 'EQUILIBRIUM'}
+                            </span>
                           </div>
                         </div>
 
@@ -606,154 +649,163 @@ export default function Dashboard() {
             </div>
           )}
 
-          {/* ================= TAB 3: CHARTS (PATTERN DIAGRAMS FOR ALL PAIRS) ================= */}
+          {/* ================= TAB 3: CHARTS (4-TIMEFRAME DIAGRAMS & GRID FOR ALL PAIRS) ================= */}
           {activeNavTab === "charts" && (
             <div className="space-y-6">
-              {/* Pair Selector Bar */}
-              <div className="flex flex-col sm:flex-row items-center justify-between gap-4 bg-[#131722] p-4 rounded-2xl border border-slate-800/80">
+              {/* Pair & Timeframe Selector Bar */}
+              <div className="flex flex-col lg:flex-row items-start lg:items-center justify-between gap-4 bg-[#131722] p-4 rounded-2xl border border-slate-800/80">
+                
+                {/* Forex Pair Selector */}
                 <div className="flex items-center gap-3">
-                  <LineChart className="w-5 h-5 text-blue-400" />
-                  <span className="font-bold text-white text-sm">Select Forex Pair Diagram:</span>
+                  <LineChart className="w-5 h-5 text-blue-400 shrink-0" />
+                  <div className="flex flex-wrap items-center gap-2">
+                    {watchlist.map((item) => {
+                      const isSelected = selectedPair === item.clean_symbol;
+                      return (
+                        <button
+                          key={item.symbol}
+                          onClick={() => setSelectedPair(item.clean_symbol)}
+                          className={`px-3 py-1.5 rounded-xl font-bold text-xs transition cursor-pointer ${
+                            isSelected
+                              ? "bg-blue-600 text-white shadow-lg shadow-blue-600/30 ring-2 ring-blue-400/50"
+                              : "bg-slate-900/90 text-slate-300 border border-slate-800 hover:border-slate-700 hover:text-white"
+                          }`}
+                        >
+                          {item.clean_symbol}
+                        </button>
+                      );
+                    })}
+                  </div>
                 </div>
 
-                <div className="flex flex-wrap items-center gap-2">
-                  {watchlist.map((item) => {
-                    const isSelected = selectedPair === item.clean_symbol;
-                    return (
-                      <button
-                        key={item.symbol}
-                        onClick={() => setSelectedPair(item.clean_symbol)}
-                        className={`px-3 py-1.5 rounded-xl font-bold text-xs transition cursor-pointer ${
-                          isSelected
-                            ? "bg-blue-600 text-white shadow-lg shadow-blue-600/30 ring-2 ring-blue-400/50"
-                            : "bg-slate-900/90 text-slate-300 border border-slate-800 hover:border-slate-700 hover:text-white"
-                        }`}
-                      >
-                        {item.clean_symbol}
-                      </button>
-                    );
-                  })}
-                </div>
-
-                <div className="flex bg-slate-900 p-1 rounded-xl border border-slate-800">
+                {/* 4-Timeframe View Mode Tabs */}
+                <div className="flex bg-slate-900/90 p-1 rounded-xl border border-slate-800 text-xs font-semibold">
                   <button
-                    onClick={() => setDiagramViewMode("single")}
-                    className={`p-1.5 rounded-lg transition cursor-pointer ${diagramViewMode === "single" ? "bg-blue-600 text-white" : "text-slate-400 hover:text-white"}`}
-                    title="Single View"
+                    onClick={() => setSelectedDiagramTF("grid")}
+                    className={`px-3 py-1.5 rounded-lg transition cursor-pointer flex items-center gap-1.5 ${
+                      selectedDiagramTF === "grid"
+                        ? "bg-gradient-to-r from-blue-600 to-indigo-600 text-white shadow-md shadow-blue-600/30"
+                        : "text-slate-400 hover:text-white"
+                    }`}
                   >
-                    <Square className="w-4 h-4" />
+                    <Grid className="w-3.5 h-3.5" />
+                    <span>🔥 2x2 Composite Grid</span>
                   </button>
+
                   <button
-                    onClick={() => setDiagramViewMode("grid")}
-                    className={`p-1.5 rounded-lg transition cursor-pointer ${diagramViewMode === "grid" ? "bg-blue-600 text-white" : "text-slate-400 hover:text-white"}`}
-                    title="Grid View"
+                    onClick={() => setSelectedDiagramTF("1d")}
+                    className={`px-3 py-1.5 rounded-lg transition cursor-pointer ${
+                      selectedDiagramTF === "1d"
+                        ? "bg-blue-600 text-white shadow-md shadow-blue-600/20"
+                        : "text-slate-400 hover:text-white"
+                    }`}
                   >
-                    <Grid className="w-4 h-4" />
+                    1D Macro
+                  </button>
+
+                  <button
+                    onClick={() => setSelectedDiagramTF("4h")}
+                    className={`px-3 py-1.5 rounded-lg transition cursor-pointer ${
+                      selectedDiagramTF === "4h"
+                        ? "bg-blue-600 text-white shadow-md shadow-blue-600/20"
+                        : "text-slate-400 hover:text-white"
+                    }`}
+                  >
+                    4H Structure
+                  </button>
+
+                  <button
+                    onClick={() => setSelectedDiagramTF("1h")}
+                    className={`px-3 py-1.5 rounded-lg transition cursor-pointer ${
+                      selectedDiagramTF === "1h"
+                        ? "bg-blue-600 text-white shadow-md shadow-blue-600/20"
+                        : "text-slate-400 hover:text-white"
+                    }`}
+                  >
+                    1H Trend
+                  </button>
+
+                  <button
+                    onClick={() => setSelectedDiagramTF("15m")}
+                    className={`px-3 py-1.5 rounded-lg transition cursor-pointer ${
+                      selectedDiagramTF === "15m"
+                        ? "bg-blue-600 text-white shadow-md shadow-blue-600/20"
+                        : "text-slate-400 hover:text-white"
+                    }`}
+                  >
+                    15M Trigger
                   </button>
                 </div>
               </div>
 
-              {/* View Mode: Single Pair Focus */}
-              {diagramViewMode === "single" && (
-                <div className="bg-[#131722] p-6 rounded-2xl border border-slate-800/80 space-y-4 shadow-2xl">
-                  <div className="flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4 border-b border-slate-800/80 pb-4">
-                    <div>
-                      <h3 className="text-xl font-extrabold text-white flex items-center gap-3">
-                        <span>{selectedPair} Pattern Diagram</span>
-                        <span className="text-xs bg-blue-500/10 text-blue-400 px-2.5 py-1 rounded-lg border border-blue-500/20 font-mono font-semibold">
-                          15M Execution Chart
-                        </span>
+              {/* Chart Diagram Render Container */}
+              <div className="bg-[#131722] p-5 sm:p-6 rounded-2xl border border-slate-800/80 space-y-5 shadow-2xl">
+                <div className="flex flex-col md:flex-row items-start md:items-center justify-between gap-4 border-b border-slate-800/80 pb-4">
+                  <div>
+                    <div className="flex flex-wrap items-center gap-2">
+                      <h3 className="text-lg sm:text-xl font-extrabold text-white">
+                        {selectedPair} — {selectedDiagramTF === "grid" ? "2x2 Composite 4-Timeframe Comparison" : `${selectedDiagramTF.toUpperCase()} Technical Diagram`}
                       </h3>
-                      <p className="text-xs text-slate-400 mt-1">TradingView Style Chart Overlay with Neckline and SL/TP Risk Zones</p>
+                      <span className="text-xs bg-blue-500/10 text-blue-400 px-2.5 py-1 rounded-lg border border-blue-500/20 font-mono font-bold">
+                        {selectedDiagramTF === "grid" ? "1D + 4H + 1H + 15M" : `${selectedDiagramTF.toUpperCase()} Timeframe`}
+                      </span>
                     </div>
-
-                    {pairDiagrams[selectedPair] && (
-                      <button
-                        onClick={() => openModal(pairDiagrams[selectedPair], `${selectedPair} Pattern Chart`)}
-                        className="flex items-center gap-2 px-4 py-2 bg-slate-900 hover:bg-slate-800 text-white font-bold text-xs rounded-xl border border-slate-700 transition cursor-pointer"
-                      >
-                        <Maximize2 className="w-3.5 h-3.5" /> Fullscreen View
-                      </button>
-                    )}
+                    <p className="text-xs text-slate-400 mt-1">TradingView Style High-Resolution Visual Diagram for Top-Down Technical Verification</p>
                   </div>
 
-                  {/* Chart Render Container */}
-                  <div className="relative w-full aspect-[16/9] min-h-[400px] bg-slate-950 rounded-xl overflow-hidden border border-slate-800/80 flex items-center justify-center">
-                    {pairDiagrams[selectedPair] ? (
-                      <img
-                        src={pairDiagrams[selectedPair]}
-                        alt={`${selectedPair} Pattern Chart`}
-                        className="w-full h-full object-contain"
-                        onError={(e) => {
-                          const target = e.currentTarget;
-                          if (!target.src.includes("http://localhost:8000")) {
-                            target.src = `http://localhost:8000${pairDiagrams[selectedPair]}`;
-                          }
-                        }}
-                      />
-                    ) : (
-                      <div className="text-center p-8">
-                        <Activity className="w-10 h-10 text-slate-600 mx-auto mb-3 animate-pulse" />
-                        <p className="text-sm font-bold text-slate-300">Generating 15M chart diagram for {selectedPair}...</p>
-                        <p className="text-xs text-slate-500 mt-1">Click "Scan 4-TFs Now" to update chart diagrams.</p>
-                      </div>
-                    )}
+                  {getDiagramUrl(selectedPair, selectedDiagramTF) && (
+                    <button
+                      onClick={() => openModal(getDiagramUrl(selectedPair, selectedDiagramTF)!, `${selectedPair} ${selectedDiagramTF.toUpperCase()} Diagram`)}
+                      className="flex items-center gap-2 px-4 py-2 bg-blue-600 hover:bg-blue-500 text-white font-bold text-xs rounded-xl shadow-lg shadow-blue-600/25 transition cursor-pointer shrink-0"
+                    >
+                      <Maximize2 className="w-3.5 h-3.5" /> Fullscreen High-Res
+                    </button>
+                  )}
+                </div>
+
+                {/* Dedicated Responsive Diagram Image Container */}
+                <div className="relative w-full bg-slate-950 rounded-2xl overflow-hidden border border-slate-800/80 flex items-center justify-center p-2 min-h-[480px] md:min-h-[620px] lg:min-h-[720px] transition-all">
+                  {getDiagramUrl(selectedPair, selectedDiagramTF) ? (
+                    <img
+                      src={getDiagramUrl(selectedPair, selectedDiagramTF)!}
+                      alt={`${selectedPair} ${selectedDiagramTF} Diagram`}
+                      className="w-full h-auto max-h-[800px] object-contain rounded-xl shadow-2xl"
+                      onError={(e) => {
+                        const target = e.currentTarget;
+                        const originalUrl = getDiagramUrl(selectedPair, selectedDiagramTF);
+                        if (originalUrl && !target.src.includes("http://localhost:8000")) {
+                          target.src = `http://localhost:8000${originalUrl}`;
+                        }
+                      }}
+                    />
+                  ) : (
+                    <div className="text-center p-8">
+                      <Activity className="w-10 h-10 text-slate-600 mx-auto mb-3 animate-pulse" />
+                      <p className="text-sm font-bold text-slate-300">Generating 4-Timeframe diagrams for {selectedPair}...</p>
+                      <p className="text-xs text-slate-500 mt-1">Click "Scan 4-TFs Now" to update chart diagrams.</p>
+                    </div>
+                  )}
+                </div>
+
+                {/* Technical Reasons Breakdown Below Diagram (Does not compress image) */}
+                {selectedSignal && selectedSignal.clean_symbol === selectedPair && selectedSignal.timeframe_reasons && (
+                  <div className="p-4 rounded-xl bg-slate-900/90 border border-slate-800/80 space-y-3">
+                    <h4 className="text-xs font-bold text-slate-300 uppercase tracking-wider flex items-center gap-2">
+                      <Layers className="w-4 h-4 text-blue-400" /> Active Signal Confluence Details — {selectedPair}
+                    </h4>
+                    <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+                      {Object.entries(selectedSignal.timeframe_reasons).map(([tf, text]) => (
+                        <div key={tf} className="p-3 rounded-lg bg-slate-950 border border-slate-800 text-xs">
+                          <div className="flex items-center justify-between mb-1">
+                            <span className="font-bold text-blue-400 text-[11px]">{tf} Timeframe</span>
+                          </div>
+                          <p className="text-slate-300 text-[11px] leading-snug">{text}</p>
+                        </div>
+                      ))}
+                    </div>
                   </div>
-                </div>
-              )}
-
-              {/* View Mode: All Pairs Grid */}
-              {diagramViewMode === "grid" && (
-                <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
-                  {watchlist.map((item) => {
-                    const symbolKey = item.clean_symbol;
-                    const diagramUrl = pairDiagrams[symbolKey];
-
-                    return (
-                      <div
-                        key={item.symbol}
-                        className="bg-[#131722] p-4 rounded-2xl border border-slate-800/80 space-y-3 hover:border-blue-500/60 transition shadow-xl"
-                      >
-                        <div className="flex items-center justify-between">
-                          <span className="font-extrabold text-sm text-white">{symbolKey}</span>
-                          <span className={`text-[10px] px-2 py-0.5 rounded font-bold ${
-                            item.htf_bias === 'BULLISH' ? 'bg-emerald-500/20 text-emerald-400' :
-                            item.htf_bias === 'BEARISH' ? 'bg-rose-500/20 text-rose-400' : 'bg-slate-800 text-slate-300'
-                          }`}>
-                            {item.htf_bias}
-                          </span>
-                        </div>
-
-                        <div 
-                          onClick={() => diagramUrl && openModal(diagramUrl, `${symbolKey} Pattern Diagram`)}
-                          className="relative aspect-[16/10] bg-slate-950 rounded-xl overflow-hidden border border-slate-800 cursor-pointer group flex items-center justify-center"
-                        >
-                          {diagramUrl ? (
-                            <>
-                              <img 
-                                src={diagramUrl} 
-                                alt={symbolKey} 
-                                className="w-full h-full object-cover group-hover:scale-105 transition duration-300" 
-                                onError={(e) => {
-                                  const target = e.currentTarget;
-                                  if (!target.src.includes("http://localhost:8000")) {
-                                    target.src = `http://localhost:8000${diagramUrl}`;
-                                  }
-                                }}
-                              />
-                              <div className="absolute inset-0 bg-slate-950/40 opacity-0 group-hover:opacity-100 transition flex items-center justify-center text-xs font-bold text-white gap-2">
-                                <Maximize2 className="w-4 h-4" /> Expand Chart
-                              </div>
-                            </>
-                          ) : (
-                            <span className="text-xs text-slate-500 font-medium">Generating Diagram...</span>
-                          )}
-                        </div>
-                      </div>
-                    );
-                  })}
-                </div>
-              )}
+                )}
+              </div>
             </div>
           )}
 
@@ -777,7 +829,7 @@ export default function Dashboard() {
                         <th className="py-3 px-4">24h Change</th>
                         <th className="py-3 px-4">15M RSI</th>
                         <th className="py-3 px-4">4H Trend Bias</th>
-                        <th className="py-3 px-4 text-right">Diagram Chart</th>
+                        <th className="py-3 px-4 text-right">4-TF Diagram Chart</th>
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-slate-800/60 text-xs font-medium">
@@ -802,10 +854,10 @@ export default function Dashboard() {
                           </td>
                           <td className="py-4 px-4 text-right">
                             <button
-                              onClick={() => { setSelectedPair(item.clean_symbol); setActiveNavTab("charts"); }}
+                              onClick={() => { setSelectedPair(item.clean_symbol); setSelectedDiagramTF("grid"); setActiveNavTab("charts"); }}
                               className="px-3 py-1.5 bg-slate-900 hover:bg-slate-800 text-blue-400 font-bold rounded-lg border border-slate-700 text-xs transition cursor-pointer inline-flex items-center gap-1.5"
                             >
-                              <Eye className="w-3.5 h-3.5" /> View Diagram
+                              <Eye className="w-3.5 h-3.5" /> View 4-TF Diagrams
                             </button>
                           </td>
                         </tr>
@@ -867,7 +919,7 @@ export default function Dashboard() {
       {/* ================= FULLSCREEN CHART MODAL ================= */}
       {isChartModalOpen && (
         <div className="fixed inset-0 bg-slate-950/80 backdrop-blur-md flex items-center justify-center p-4 z-50 animate-in fade-in duration-200">
-          <div className="bg-[#131722] border border-slate-800 rounded-3xl overflow-hidden max-w-5xl w-full flex flex-col shadow-2xl">
+          <div className="bg-[#131722] border border-slate-800 rounded-3xl overflow-hidden max-w-6xl w-full flex flex-col shadow-2xl">
             <div className="p-4 border-b border-slate-800 flex justify-between items-center bg-slate-900">
               <h3 className="font-extrabold text-sm text-white flex items-center gap-2">
                 <LineChart className="w-4 h-4 text-blue-400" /> {modalTitle}
@@ -880,7 +932,7 @@ export default function Dashboard() {
               </button>
             </div>
             <div className="p-4 bg-slate-950 flex justify-center items-center">
-              <img src={modalImageUrl} alt="Full Diagram" className="max-h-[75vh] w-auto object-contain rounded-xl" />
+              <img src={modalImageUrl} alt="Full Diagram" className="max-h-[80vh] w-auto object-contain rounded-xl" />
             </div>
           </div>
         </div>

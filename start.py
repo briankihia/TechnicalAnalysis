@@ -13,18 +13,21 @@ print("=========================================================================
 print(" LAUNCHING QUANT-FX AUTOMATED TECHNICAL ANALYSIS & PATTERN DASHBOARD")
 print("=========================================================================")
 
+root_dir = os.path.dirname(os.path.abspath(__file__))
+backend_dir = os.path.join(root_dir, "backend")
+frontend_dir = os.path.join(root_dir, "frontend")
+
 # 1. Start FastAPI Backend Server
 print("[1/2] Starting Python FastAPI Backend Server on http://localhost:8000...")
 api_process = subprocess.Popen(
     [sys.executable, "api.py"],
-    cwd=os.path.dirname(os.path.abspath(__file__))
+    cwd=backend_dir
 )
 
 time.sleep(3)
 
 # 2. Start Next.js Frontend Server
 print("[2/2] Starting Next.js Web Dashboard on http://localhost:3000...")
-frontend_dir = os.path.join(os.path.dirname(os.path.abspath(__file__)), "frontend")
 frontend_process = subprocess.Popen(
     ["cmd", "/c", "npm", "run", "dev"],
     cwd=frontend_dir

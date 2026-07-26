@@ -23,6 +23,8 @@ from risk_calculator import PositionSizeCalculator
 from backtester import BacktestEngine
 from trade_journal import TradeJournal
 from dxy_engine import DXYEngine
+from trade_knowledge_graph import TradeKnowledgeGraph
+from database import Database
 
 def sanitize_for_json(obj: Any) -> Any:
     """Recursively converts numpy data types (numpy.bool_, float64, int64) into native Python types for Pydantic serialization."""
@@ -379,15 +381,56 @@ def calculate_position_risk(req: RiskRequestModel):
 def run_strategy_backtest(
     symbol: str = Query("EURUSD=X"), 
     capital: float = Query(10000.0),
-    period: str = Query("1mo")
+    period: str = Query("1mo"),
+    dxy_filter: bool = Query(False),
+    force_refresh: bool = Query(False)
 ):
-    fetcher = DataFetcher()
     clean = symbol.upper().replace("=X", "").replace("=F", "")
+    
+    # 1. Fast Path: Check SQLite Cache
+    if not force_refresh:
+        cached = Database.get_backtest(clean, period, capital, dxy_filter=dxy_filter)
+        if cached:
+            return sanitize_for_json(cached)
+
+    # 2. Compute Fresh Backtest
+    fetcher = DataFetcher()
     target_symbol = symbol if ("=" in symbol or "^" in symbol) else f"{clean}=X"
     tf_dfs = fetcher.fetch_all_timeframes(target_symbol, period=period)
     engine = BacktestEngine(initial_capital=capital)
-    res = engine.run_backtest(clean, tf_dfs)
+    res = engine.run_backtest(clean, tf_dfs, dxy_filter=dxy_filter)
+    
+    # 3. Save Result to SQLite DB
+    Database.save_backtest(clean, period, capital, res, dxy_filter=dxy_filter)
     return sanitize_for_json(res)
+
+@app.get("/api/knowledge-graph", tags=["AI Trade Knowledge Graph"])
+def get_trade_knowledge_graph(
+    symbol: str = Query("EURUSD=X"), 
+    period: str = Query("1mo"),
+    force_refresh: bool = Query(False)
+):
+    """Returns visual Trade Knowledge Graph network & AI diagnostics from SQLite cache or fresh computation."""
+    clean = symbol.upper().replace("=X", "").replace("=F", "")
+    
+    # 1. Fast Path: Check SQLite Cache
+    if not force_refresh:
+        cached = Database.get_knowledge_graph(clean, period)
+        if cached:
+            return sanitize_for_json(cached)
+
+    # 2. Compute Fresh Knowledge Graph
+    fetcher = DataFetcher()
+    target_symbol = symbol if ("=" in symbol or "^" in symbol) else f"{clean}=X"
+    tf_dfs = fetcher.fetch_all_timeframes(target_symbol, period=period)
+    engine = BacktestEngine(initial_capital=10000.0)
+    res = engine.run_backtest(clean, tf_dfs)
+    trades = res.get('trades', []) if isinstance(res, dict) else []
+    kg_data = TradeKnowledgeGraph.analyze_backtest_trades(clean, trades)
+    
+    # 3. Save Knowledge Graph to SQLite DB
+    Database.save_knowledge_graph(clean, period, kg_data)
+    return sanitize_for_json(kg_data)
 
 class LogTradeModel(BaseModel):
     symbol: str
@@ -421,6 +464,29 @@ def update_journal_trade(update: UpdateTradeModel):
     if not res:
         raise HTTPException(status_code=404, detail="Trade not found")
     return res
+
+class SaveVersionModel(BaseModel):
+    version_name: str
+    symbol: str = "EURUSD"
+    period: str = "1mo"
+    data: Dict[str, Any]
+
+@app.get("/api/strategy-versions", tags=["Strategy Version Evolution"])
+def get_strategy_versions(symbol: str = Query("EURUSD")):
+    clean = symbol.upper().replace("=X", "").replace("=F", "")
+    versions = Database.get_strategy_versions(clean)
+    return sanitize_for_json(versions)
+
+@app.post("/api/strategy-versions", tags=["Strategy Version Evolution"])
+def save_strategy_version(payload: SaveVersionModel):
+    clean = payload.symbol.upper().replace("=X", "").replace("=F", "")
+    Database.save_strategy_version(payload.version_name, clean, payload.period, payload.data)
+    return {"status": "success", "message": f"Strategy snapshot '{payload.version_name}' saved!"}
+
+@app.delete("/api/strategy-versions/{version_id}", tags=["Strategy Version Evolution"])
+def delete_strategy_version(version_id: int):
+    Database.delete_strategy_version(version_id)
+    return {"status": "success", "message": f"Version {version_id} deleted."}
 
 if __name__ == "__main__":
     import uvicorn

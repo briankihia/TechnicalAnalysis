@@ -16,7 +16,7 @@ class BacktestEngine:
         self.risk_per_trade_pct = risk_per_trade_pct
         self.strategy = StrategyEngine()
 
-    def run_backtest(self, symbol: str, tf_dfs: Dict[str, pd.DataFrame]) -> Dict:
+    def run_backtest(self, symbol: str, tf_dfs: Dict[str, pd.DataFrame], dxy_filter: bool = False) -> Dict:
         """Runs backtest simulation across all timeframes for a symbol."""
         df_15m = tf_dfs.get('15m')
         if df_15m is None or len(df_15m) < 50:
@@ -38,6 +38,12 @@ class BacktestEngine:
 
             if signals:
                 sig = signals[0]
+                
+                # Strict DXY Alignment Filter
+                if dxy_filter:
+                    dxy_info = getattr(sig, 'dxy_info', {})
+                    if not dxy_info.get('aligned', False) or dxy_info.get('smt_divergence', False):
+                        continue  # Skip trade if DXY is not strictly aligned
                 entry_price = sig.price
                 sl_price = sig.stop_loss
                 tp_price = sig.take_profit

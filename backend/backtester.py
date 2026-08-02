@@ -3,6 +3,7 @@ import numpy as np
 from typing import Dict, List
 from ta_engine import TechnicalAnalysisEngine
 from strategy import StrategyEngine
+from news_filter import NewsFilter
 
 class BacktestEngine:
     """
@@ -16,7 +17,16 @@ class BacktestEngine:
         self.risk_per_trade_pct = risk_per_trade_pct
         self.strategy = StrategyEngine()
 
-    def run_backtest(self, symbol: str, tf_dfs: Dict[str, pd.DataFrame], dxy_filter: bool = False) -> Dict:
+    def run_backtest(
+        self, 
+        symbol: str, 
+        tf_dfs: Dict[str, pd.DataFrame], 
+        dxy_filter: bool = False, 
+        asian_filter: bool = False,
+        news_filter: bool = False,
+        trailing_filter: bool = False,
+        daily_bias_filter: bool = True
+    ) -> Dict:
         """Runs backtest simulation across all timeframes for a symbol."""
         df_15m = tf_dfs.get('15m')
         if df_15m is None or len(df_15m) < 50:
@@ -28,13 +38,72 @@ class BacktestEngine:
         wins = 0
         losses = 0
 
+        df_1d = tf_dfs.get('1d')
+
+        # Pre-analyze higher timeframes ONCE as fallback cache
+        higher_tf_cache = {
+            '1d_info': self.strategy._analyze_timeframe(df_1d, "1D Daily Macro") if df_1d is not None else None,
+            '4h_info': self.strategy._analyze_timeframe(tf_dfs.get('4h'), "4H Market Structure") if tf_dfs.get('4h') is not None else None,
+            '1h_info': self.strategy._analyze_timeframe(tf_dfs.get('1h'), "1H Dynamic Trend") if tf_dfs.get('1h') is not None else None
+        }
+
         # Step through historical 15M candles (120-bar sliding window for sub-second execution)
-        step = 20
         n = len(df_15m)
+        step = 30 if n > 2500 else 20
 
         for i in range(40, n - 10, step):
+            ts_val = df_15m.index[i]
+            ts_dt = pd.to_datetime(ts_val)
+
+            # Engraved Asian Session & Low-Volume Dead Zone Filter (Mandatory)
+            # Strictly skips trade setups formed during Asian Session (00:00 - 07:00 UTC) & Rollover Dead Zone (17:00 - 24:00 UTC)
+            if getattr(ts_dt, 'tzinfo', None) is not None:
+                utc_dt = ts_dt.tz_convert('UTC')
+            else:
+                utc_dt = ts_dt
+            
+            utc_hr = utc_dt.hour
+            if 0 <= utc_hr < 7 or utc_hr >= 17:
+                continue  # Engraved: Skip trade setups formed during Asian or Off-Peak Dead Zones
+
+            # 30-Minute High-Impact News Filter
+            if news_filter:
+                if NewsFilter.is_historical_news_blackout(symbol, ts_dt, blackout_min=30):
+                    continue  # Skip trade setups formed within ±30 mins of High-Impact News!
+
+            # Point-in-time Daily Bias analysis for exact historical day accuracy
+            step_1d_info = higher_tf_cache['1d_info']
+            if df_1d is not None and not df_1d.empty:
+                try:
+                    if getattr(df_1d.index, 'tz', None) is not None:
+                        if getattr(ts_dt, 'tzinfo', None) is None:
+                            ts_cmp = ts_dt.tz_localize(df_1d.index.tz)
+                        else:
+                            ts_cmp = ts_dt.tz_convert(df_1d.index.tz)
+                    else:
+                        if getattr(ts_dt, 'tzinfo', None) is not None:
+                            ts_cmp = ts_dt.tz_localize(None)
+                        else:
+                            ts_cmp = ts_dt
+                    sub_1d = df_1d[df_1d.index <= ts_cmp]
+                    if len(sub_1d) >= 20:
+                        step_1d_info = self.strategy._analyze_timeframe(sub_1d, "1D Daily Macro")
+                except Exception:
+                    pass
+
+            step_cache = {
+                '1d_info': step_1d_info,
+                '4h_info': higher_tf_cache['4h_info'],
+                '1h_info': higher_tf_cache['1h_info']
+            }
+
             sub_15m = df_15m.iloc[max(0, i - 120):i]
-            signals = self.strategy.evaluate_multi_timeframe(symbol, {'15m': sub_15m})
+            signals = self.strategy.evaluate_multi_timeframe(
+                symbol, 
+                {'15m': sub_15m}, 
+                higher_tf_cache=step_cache,
+                enforce_daily_bias=daily_bias_filter
+            )
 
             if signals:
                 sig = signals[0]
@@ -46,52 +115,92 @@ class BacktestEngine:
                         continue  # Skip trade if DXY is not strictly aligned
                 entry_price = sig.price
                 sl_price = sig.stop_loss
-                tp_price = sig.take_profit
                 direction = sig.direction
+                r_dist = abs(entry_price - sl_price)
+
+                # Enforce Strict 50-Pip Stop Loss Limit for Backtesting
+                sym_upper = symbol.upper()
+                pip_size = 0.01 if "JPY" in sym_upper else (0.1 if ("GC=F" in sym_upper or "XAU" in sym_upper or "GOLD" in sym_upper) else 0.0001)
+                if (r_dist / pip_size) > 50.0:
+                    continue  # Strictly skip trade during backtesting if SL > 50 pips
+
+                # Configure TP and Trailing Trigger based on trailing_filter toggle
+                if trailing_filter:
+                    tp_price = getattr(sig, 'take_profit', entry_price + (3.0 * r_dist) if direction == 'BUY' else entry_price - (3.0 * r_dist))
+                    trail_trigger = getattr(sig, 'trail_trigger', entry_price + (2.0 * r_dist) if direction == 'BUY' else entry_price - (2.0 * r_dist))
+                else:
+                    tp_price = entry_price + (2.0 * r_dist) if direction == 'BUY' else entry_price - (2.0 * r_dist)
+                    trail_trigger = None
 
                 # Evaluate trade outcome over future candles
                 future_bars = df_15m.iloc[i:min(i + 30, n)]
                 outcome = "EXPIRED"
                 exit_price = entry_price
+                is_trailed = False
+                active_sl = sl_price
+                risk_amt = capital * (self.risk_per_trade_pct / 100.0)
+                pnl = 0.0
 
                 for _, f_row in future_bars.iterrows():
                     f_high = f_row['High']
                     f_low = f_row['Low']
 
                     if direction == "BUY":
+                        # Check +2.0R Trailing Stop Trigger (Only if trailing_filter is ON)
+                        if trailing_filter and trail_trigger and f_high >= trail_trigger and not is_trailed:
+                            is_trailed = True
+                            active_sl = max(active_sl, entry_price + (1.0 * r_dist))
+
+                        # Check Exit Conditions
                         if f_high >= tp_price:
                             outcome = "WIN"
                             exit_price = tp_price
+                            pnl = risk_amt * (3.0 if trailing_filter else 2.0)
                             break
-                        elif f_low <= sl_price:
-                            outcome = "LOSS"
-                            exit_price = sl_price
+                        elif f_low <= active_sl:
+                            if is_trailed:
+                                outcome = "WIN_TRAILED"
+                                exit_price = active_sl
+                                pnl = risk_amt * 1.0
+                            else:
+                                outcome = "LOSS"
+                                exit_price = active_sl
+                                pnl = -risk_amt
                             break
+
                     elif direction == "SELL":
+                        # Check +2.0R Trailing Stop Trigger (Only if trailing_filter is ON)
+                        if trailing_filter and trail_trigger and f_low <= trail_trigger and not is_trailed:
+                            is_trailed = True
+                            active_sl = min(active_sl, entry_price - (1.0 * r_dist))
+
+                        # Check Exit Conditions
                         if f_low <= tp_price:
                             outcome = "WIN"
                             exit_price = tp_price
+                            pnl = risk_amt * (3.0 if trailing_filter else 2.0)
                             break
-                        elif f_high >= sl_price:
-                            outcome = "LOSS"
-                            exit_price = sl_price
+                        elif f_high >= active_sl:
+                            if is_trailed:
+                                outcome = "WIN_TRAILED"
+                                exit_price = active_sl
+                                pnl = risk_amt * 1.0
+                            else:
+                                outcome = "LOSS"
+                                exit_price = active_sl
+                                pnl = -risk_amt
                             break
 
                 # Calculate PnL ($)
                 risk_amt = capital * (self.risk_per_trade_pct / 100.0)
-                if outcome == "WIN":
+                if outcome in ["WIN", "WIN_TRAILED"]:
                     wins += 1
-                    pnl = risk_amt * 2.0  # 1:2 R:R
                 elif outcome == "LOSS":
                     losses += 1
-                    pnl = -risk_amt
-                else:
-                    pnl = 0.0
 
                 capital += pnl
                 equity_curve.append(capital)
 
-                ts_val = df_15m.index[i]
                 ts_str = ts_val.strftime("%Y-%m-%d %H:%M") if hasattr(ts_val, 'strftime') else str(ts_val)
 
                 trades.append({
@@ -100,10 +209,18 @@ class BacktestEngine:
                     "direction": direction,
                     "entry": entry_price,
                     "sl": sl_price,
+                    "trailed_sl": active_sl if is_trailed else None,
                     "tp": tp_price,
+                    "trail_trigger": trail_trigger,
+                    "trailed": is_trailed,
                     "outcome": outcome,
                     "pnl": round(pnl, 2),
-                    "capital": round(capital, 2)
+                    "capital": round(capital, 2),
+                    "dxy_filter_active": dxy_filter,
+                    "asian_filter_active": asian_filter,
+                    "news_filter_active": news_filter,
+                    "daily_bias_filter_active": daily_bias_filter,
+                    "dxy_info": getattr(sig, 'dxy_info', {})
                 })
 
         total_trades = wins + losses

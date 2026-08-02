@@ -33,7 +33,9 @@ import {
   Play,
   Check,
   Plus,
-  DollarSign
+  DollarSign,
+  Calendar,
+  Newspaper
 } from "lucide-react";
 
 interface Watchitem {
@@ -60,6 +62,10 @@ interface Signal {
   price: number;
   stop_loss: number;
   take_profit: number;
+  stop_loss_pips?: number;
+  take_profit_pips?: number;
+  confluences_list?: string[];
+  has_htf_rsi_div?: boolean;
   risk_reward: string;
   confluence_score?: string;
   verdict?: string;
@@ -97,7 +103,7 @@ interface SystemStatus {
 }
 
 export default function Dashboard() {
-  const [activeNavTab, setActiveNavTab] = useState<"overview" | "signals" | "charts" | "watchlist" | "journal" | "backtest" | "knowledge_graph" | "settings">("overview");
+  const [activeNavTab, setActiveNavTab] = useState<"overview" | "signals" | "charts" | "watchlist" | "news" | "journal" | "backtest" | "knowledge_graph" | "settings">("overview");
   const [status, setStatus] = useState<SystemStatus | null>(null);
   const [watchlist, setWatchlist] = useState<Watchitem[]>([]);
   const [signals, setSignals] = useState<Signal[]>([]);
@@ -107,6 +113,7 @@ export default function Dashboard() {
   const [selectedSignal, setSelectedSignal] = useState<Signal | null>(null);
   const [isScanning, setIsScanning] = useState<boolean>(false);
   const [activeSignalFilter, setActiveSignalFilter] = useState<"ALL" | "BUY" | "SELL">("ALL");
+  const [selectedConfluenceFilters, setSelectedConfluenceFilters] = useState<string[]>([]);
   const [selectedTimeframe, setSelectedTimeframe] = useState<string>("15m");
   const [diagramViewMode, setDiagramViewMode] = useState<"single" | "grid">("single");
   const [isChartModalOpen, setIsChartModalOpen] = useState<boolean>(false);
@@ -128,6 +135,10 @@ export default function Dashboard() {
   const [riskCalcResult, setRiskCalcResult] = useState<any>(null);
   const [backtestPeriod, setBacktestPeriod] = useState<string>("1mo");
   const [dxyFilterEnabled, setDxyFilterEnabled] = useState<boolean>(false);
+  const [asianFilterEnabled, setAsianFilterEnabled] = useState<boolean>(false);
+  const [newsFilterEnabled, setNewsFilterEnabled] = useState<boolean>(false);
+  const [trailingFilterEnabled, setTrailingFilterEnabled] = useState<boolean>(false);
+  const [dailyBiasFilterEnabled, setDailyBiasFilterEnabled] = useState<boolean>(true);
   const [backtestPage, setBacktestPage] = useState<number>(1);
   const [backtestPageSize, setBacktestPageSize] = useState<number>(15);
 
@@ -135,6 +146,7 @@ export default function Dashboard() {
   const [knowledgeGraphData, setKnowledgeGraphData] = useState<any>(null);
   const [isLoadingKg, setIsLoadingKg] = useState<boolean>(false);
   const [selectedKgNode, setSelectedKgNode] = useState<any>(null);
+  const [kgMode, setKgMode] = useState<"latest" | "history">("latest");
   const [strategyVersions, setStrategyVersions] = useState<any[]>([]);
   const [newVersionName, setNewVersionName] = useState<string>("v1.1 Strategy Revision");
 
@@ -145,28 +157,22 @@ export default function Dashboard() {
         setStrategyVersions(await res.json());
       }
     } catch (err) {
-      console.error("Strategy versions error:", err);
+      console.error("Fetch strategy versions error:", err);
     }
   };
 
-  const handleSaveStrategySnapshot = async () => {
-    if (!backtestResult && !knowledgeGraphData) return;
-    const targetData = backtestResult || {
-      total_trades: knowledgeGraphData.total_analyzed_trades,
-      win_rate_percent: 50.0,
-      profit_factor: 1.5,
-      max_drawdown_percent: 5.0,
-      net_pnl_usd: 500.0
-    };
+  const handleSaveStrategyVersion = async () => {
     try {
       const res = await fetch("/api/strategy-versions", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
-          version_name: newVersionName || "Strategy Snapshot",
           symbol: selectedPair,
-          period: backtestPeriod,
-          data: targetData
+          version_name: newVersionName,
+          win_rate: knowledgeGraphData?.metrics?.win_rate_percent || 0.0,
+          reward_risk: knowledgeGraphData?.metrics?.reward_risk_ratio || 2.0,
+          expectancy_usd: knowledgeGraphData?.metrics?.expectancy_usd || 0.0,
+          rules_summary: "Multi-TF EMA + SMC Order Block + Mandatory RSI Divergence"
         })
       });
       if (res.ok) {
@@ -178,12 +184,12 @@ export default function Dashboard() {
     }
   };
 
-  const handleFetchKnowledgeGraph = async (sym: string = selectedPair, forceRefresh: boolean = false) => {
+  const handleFetchKnowledgeGraph = async (sym: string = selectedPair, forceRefresh: boolean = false, mode: string = kgMode) => {
     setIsLoadingKg(true);
     try {
-      let res = await fetch(`/api/knowledge-graph?symbol=${encodeURIComponent(sym)}&period=${backtestPeriod}&force_refresh=${forceRefresh}`);
+      let res = await fetch(`/api/knowledge-graph?symbol=${encodeURIComponent(sym)}&period=${backtestPeriod}&mode=${mode}&force_refresh=${forceRefresh}`);
       if (!res.ok) {
-        res = await fetch(`http://localhost:8000/api/knowledge-graph?symbol=${encodeURIComponent(sym)}&period=${backtestPeriod}&force_refresh=${forceRefresh}`);
+        res = await fetch(`http://localhost:8000/api/knowledge-graph?symbol=${encodeURIComponent(sym)}&period=${backtestPeriod}&mode=${mode}&force_refresh=${forceRefresh}`);
       }
       if (res.ok) {
         const data = await res.json();
@@ -196,13 +202,21 @@ export default function Dashboard() {
     }
   };
 
-  const handleRunBacktest = async (sym: string = selectedPair, forceRefresh: boolean = false, dxyFilter: boolean = dxyFilterEnabled) => {
+  const handleRunBacktest = async (
+    sym: string = selectedPair, 
+    forceRefresh: boolean = false, 
+    dxyFilter: boolean = dxyFilterEnabled,
+    asianFilter: boolean = asianFilterEnabled,
+    newsFilter: boolean = newsFilterEnabled,
+    trailingFilter: boolean = trailingFilterEnabled,
+    dailyBiasFilter: boolean = dailyBiasFilterEnabled
+  ) => {
     setIsBacktesting(true);
     setBacktestResult(null);
     try {
-      let res = await fetch(`/api/backtest?symbol=${encodeURIComponent(sym)}&capital=${accountBalance}&period=${backtestPeriod}&dxy_filter=${dxyFilter}&force_refresh=${forceRefresh}`, { method: "POST" });
+      let res = await fetch(`/api/backtest?symbol=${encodeURIComponent(sym)}&capital=${accountBalance}&period=${backtestPeriod}&dxy_filter=${dxyFilter}&asian_filter=${asianFilter}&news_filter=${newsFilter}&trailing_filter=${trailingFilter}&daily_bias_filter=${dailyBiasFilter}&force_refresh=${forceRefresh}`, { method: "POST" });
       if (!res.ok) {
-        res = await fetch(`http://localhost:8000/api/backtest?symbol=${encodeURIComponent(sym)}&capital=${accountBalance}&period=${backtestPeriod}&dxy_filter=${dxyFilter}&force_refresh=${forceRefresh}`, { method: "POST" });
+        res = await fetch(`http://localhost:8000/api/backtest?symbol=${encodeURIComponent(sym)}&capital=${accountBalance}&period=${backtestPeriod}&dxy_filter=${dxyFilter}&asian_filter=${asianFilter}&news_filter=${newsFilter}&trailing_filter=${trailingFilter}&daily_bias_filter=${dailyBiasFilter}&force_refresh=${forceRefresh}`, { method: "POST" });
       }
       if (res.ok) {
         const data = await res.json();
@@ -260,6 +274,11 @@ export default function Dashboard() {
     const interval = setInterval(fetchData, 8000);
     return () => clearInterval(interval);
   }, []);
+
+  useEffect(() => {
+    handleFetchKnowledgeGraph(selectedPair, false);
+    fetchStrategyVersions(selectedPair);
+  }, [selectedPair]);
 
   const handleScanNow = async () => {
     setIsScanning(true);
@@ -338,8 +357,23 @@ export default function Dashboard() {
   };
 
   const filteredSignals = signals.filter(sig => {
-    if (activeSignalFilter === "ALL") return true;
-    return sig.direction === activeSignalFilter;
+    if (activeSignalFilter !== "ALL" && sig.direction !== activeSignalFilter) return false;
+
+    if (selectedConfluenceFilters.length > 0) {
+      const sigConfluences = sig.confluences_list || [];
+      const matchesAll = selectedConfluenceFilters.every(cFilter => {
+        if (cFilter === "Daily Bias Aligned") return sigConfluences.includes("Daily Bias Aligned");
+        if (cFilter === "4H/1D RSI Divergence") return sig.has_htf_rsi_div || sigConfluences.includes("4H/1D RSI Divergence");
+        if (cFilter === "SMC Order Block (OB)") return sig.smc_info?.active_ob || sigConfluences.includes("SMC Order Block (OB)");
+        if (cFilter === "SMC FVG Imbalance") return sig.smc_info?.active_fvg || sigConfluences.includes("SMC FVG Imbalance");
+        if (cFilter === "DXY Index Aligned") return sig.dxy_info?.aligned || sigConfluences.includes("DXY Index Aligned");
+        if (cFilter === "Discount / Premium Zone") return (sig.smc_info?.zone === "DISCOUNT" || sig.smc_info?.zone === "PREMIUM") || sigConfluences.some(c => c.includes("Zone"));
+        if (cFilter === "Multi-TF Aligned (3+/4)") return sigConfluences.includes("Multi-TF Aligned (3+/4)");
+        return sigConfluences.includes(cFilter);
+      });
+      if (!matchesAll) return false;
+    }
+    return true;
   });
 
   const openModal = (url: string, title: string) => {
@@ -431,6 +465,25 @@ export default function Dashboard() {
             >
               <Globe className="w-4 h-4" />
               <span>Watchlist & 4H Bias</span>
+            </button>
+
+            <button
+              onClick={() => setActiveNavTab("news")}
+              className={`w-full flex items-center justify-between px-3.5 py-3 rounded-xl font-semibold text-xs transition-all cursor-pointer ${
+                activeNavTab === "news"
+                  ? "bg-blue-600/15 text-blue-400 border border-blue-500/30 shadow-md shadow-blue-600/10"
+                  : "text-slate-400 hover:text-slate-200 hover:bg-slate-800/50"
+              }`}
+            >
+              <div className="flex items-center gap-3">
+                <Newspaper className="w-4 h-4 text-amber-400" />
+                <span>Forex News & Calendar</span>
+              </div>
+              {newsInfo && newsInfo.has_high_impact && (
+                <span className="bg-rose-500/20 text-rose-400 font-bold px-2 py-0.5 rounded-full text-[10px] border border-rose-500/30">
+                  HIGH IMPACT
+                </span>
+              )}
             </button>
 
             <button
@@ -718,7 +771,7 @@ export default function Dashboard() {
           {/* ================= TAB 2: DAY TRADE VERDICTS & 4-TF ANALYSIS ================= */}
           {activeNavTab === "signals" && (
             <div className="space-y-6">
-              <div className="flex items-center justify-between bg-[#131722] p-4 rounded-2xl border border-slate-800/80">
+              <div className="flex flex-col md:flex-row md:items-center justify-between gap-4 bg-[#131722] p-4 rounded-2xl border border-slate-800/80">
                 <div className="flex items-center gap-2">
                   <Target className="w-5 h-5 text-emerald-400" />
                   <h3 className="font-bold text-white text-base">4-Timeframe Day Trade Verdicts & Setups ({filteredSignals.length})</h3>
@@ -743,6 +796,58 @@ export default function Dashboard() {
                   >
                     Sell Setups
                   </button>
+                </div>
+              </div>
+
+              {/* Interactive Confluence Filter Selector Bar */}
+              <div className="bg-[#131722] p-4 rounded-2xl border border-slate-800/80 space-y-3 shadow-lg">
+                <div className="flex items-center justify-between">
+                  <div className="flex items-center gap-2">
+                    <Sliders className="w-4 h-4 text-blue-400" />
+                    <span className="text-xs font-extrabold uppercase tracking-wider text-slate-200">Filter Suggested Trades By Confluences:</span>
+                  </div>
+                  {selectedConfluenceFilters.length > 0 && (
+                    <button
+                      onClick={() => setSelectedConfluenceFilters([])}
+                      className="text-[11px] font-bold text-rose-400 hover:text-rose-300 cursor-pointer bg-rose-500/10 px-2 py-0.5 rounded border border-rose-500/20"
+                    >
+                      Clear Confluence Filters ({selectedConfluenceFilters.length})
+                    </button>
+                  )}
+                </div>
+
+                <div className="flex flex-wrap items-center gap-2">
+                  {[
+                    "Daily Bias Aligned",
+                    "4H/1D RSI Divergence",
+                    "Multi-TF Aligned (3+/4)",
+                    "SMC Order Block (OB)",
+                    "SMC FVG Imbalance",
+                    "DXY Index Aligned",
+                    "Discount / Premium Zone"
+                  ].map((tag) => {
+                    const isSelected = selectedConfluenceFilters.includes(tag);
+                    return (
+                      <button
+                        key={tag}
+                        onClick={() => {
+                          if (isSelected) {
+                            setSelectedConfluenceFilters(selectedConfluenceFilters.filter(t => t !== tag));
+                          } else {
+                            setSelectedConfluenceFilters([...selectedConfluenceFilters, tag]);
+                          }
+                        }}
+                        className={`px-3 py-1.5 rounded-xl font-bold text-xs transition cursor-pointer border flex items-center gap-1.5 ${
+                          isSelected
+                            ? "bg-gradient-to-r from-blue-600 to-indigo-600 text-white border-blue-400 shadow-md shadow-blue-600/20"
+                            : "bg-slate-900/90 text-slate-400 border-slate-800 hover:border-slate-700 hover:text-slate-200"
+                        }`}
+                      >
+                        <span className={`w-2 h-2 rounded-full ${isSelected ? "bg-emerald-400 animate-pulse" : "bg-slate-600"}`}></span>
+                        <span>{tag}</span>
+                      </button>
+                    );
+                  })}
                 </div>
               </div>
 
@@ -841,15 +946,28 @@ export default function Dashboard() {
                           </div>
                           <div>
                             <span className="text-slate-400 block text-[10px] font-semibold">STOP LOSS (SL)</span>
-                            <span className="font-mono font-bold text-rose-400 text-sm">{sig.stop_loss.toFixed(5)}</span>
+                            <div className="flex items-center gap-1.5 mt-0.5">
+                              <span className="font-mono font-bold text-rose-400 text-sm">{sig.stop_loss.toFixed(5)}</span>
+                              <span className="text-[10px] bg-rose-500/20 text-rose-300 px-1.5 py-0.5 rounded font-mono font-semibold border border-rose-500/30">
+                                {sig.stop_loss_pips ? `${sig.stop_loss_pips} pips` : `${(Math.abs(sig.price - sig.stop_loss) / (sig.clean_symbol.includes("JPY") ? 0.01 : sig.clean_symbol.includes("GC") ? 0.1 : 0.0001)).toFixed(1)} pips`}
+                              </span>
+                            </div>
                           </div>
                           <div>
                             <span className="text-slate-400 block text-[10px] font-semibold">TAKE PROFIT (TP)</span>
-                            <span className="font-mono font-bold text-emerald-400 text-sm">{sig.take_profit.toFixed(5)}</span>
+                            <div className="flex items-center gap-1.5 mt-0.5">
+                              <span className="font-mono font-bold text-emerald-400 text-sm">{sig.take_profit.toFixed(5)}</span>
+                              <span className="text-[10px] bg-emerald-500/20 text-emerald-300 px-1.5 py-0.5 rounded font-mono font-semibold border border-emerald-500/30">
+                                {sig.take_profit_pips ? `${sig.take_profit_pips} pips` : `${(Math.abs(sig.take_profit - sig.price) / (sig.clean_symbol.includes("JPY") ? 0.01 : sig.clean_symbol.includes("GC") ? 0.1 : 0.0001)).toFixed(1)} pips`}
+                              </span>
+                            </div>
                           </div>
                           <div>
-                            <span className="text-slate-400 block text-[10px] font-semibold">PATTERN TRIGGER</span>
-                            <span className="font-bold text-amber-400 text-xs">{sig.pattern || "Candlestick Breakout"}</span>
+                            <span className="text-slate-400 block text-[10px] font-semibold">PATTERN TRIGGER & GUARD</span>
+                            <div className="flex flex-col gap-0.5 mt-0.5">
+                              <span className="font-bold text-amber-400 text-xs">{sig.pattern || "Candlestick Breakout"}</span>
+                              <span className="text-[9px] text-emerald-400 font-semibold font-mono">🛡️ Max 50-Pip SL Cap Enforced</span>
+                            </div>
                           </div>
                         </div>
 
@@ -870,6 +988,29 @@ export default function Dashboard() {
                             </div>
                           </div>
                         )}
+
+                        {/* Active Setup Confluences Badges Bar */}
+                        <div className="p-3.5 rounded-xl bg-slate-900/80 border border-blue-500/20 flex flex-wrap items-center justify-between gap-3 text-xs shadow-inner">
+                          <div className="flex items-center gap-2">
+                            <Sliders className="w-4 h-4 text-blue-400" />
+                            <span className="font-extrabold text-blue-300 uppercase tracking-wider text-[11px]">Active Setup Confluences:</span>
+                          </div>
+                          <div className="flex flex-wrap items-center gap-1.5 font-bold">
+                            {(sig.confluences_list && sig.confluences_list.length > 0
+                              ? sig.confluences_list
+                              : [
+                                  sig.has_htf_rsi_div ? "4H/1D RSI Divergence" : null,
+                                  sig.smc_info?.active_ob ? "SMC Order Block (OB)" : null,
+                                  sig.smc_info?.active_fvg ? "SMC FVG Imbalance" : null,
+                                  sig.dxy_info?.aligned ? "DXY Index Aligned" : null
+                                ].filter(Boolean)
+                            ).map((cTag, cIdx) => (
+                              <span key={cIdx} className="px-2.5 py-0.5 rounded-lg bg-blue-500/20 text-blue-300 border border-blue-500/40 text-[11px] font-extrabold flex items-center gap-1">
+                                <span className="text-emerald-400">✓</span> {cTag}
+                              </span>
+                            ))}
+                          </div>
+                        </div>
 
                         {/* Smart Money Concepts (SMC) Confluence Factors */}
                         <div className="p-3.5 rounded-xl bg-purple-500/10 border border-purple-500/20 flex flex-wrap items-center justify-between gap-3 text-xs">
@@ -1163,6 +1304,131 @@ export default function Dashboard() {
             </div>
           )}
 
+          {/* ================= TAB 5: FOREX NEWS & MACROECONOMIC CALENDAR ================= */}
+          {activeNavTab === "news" && (
+            <div className="space-y-6">
+              {/* Header Bar */}
+              <div className="flex flex-col md:flex-row items-start md:items-center justify-between gap-4 bg-[#131722] p-5 rounded-2xl border border-slate-800/80">
+                <div>
+                  <h3 className="text-lg font-extrabold text-white flex items-center gap-2">
+                    <Newspaper className="w-5 h-5 text-amber-400" /> Forex Economic News & Macro Calendar
+                  </h3>
+                  <p className="text-xs text-slate-400 mt-1">Real-time macroeconomic news, central bank events, and volatility risk alerts for your Forex pairs</p>
+                </div>
+
+                <div className="flex items-center gap-3">
+                  <select
+                    value={selectedPair}
+                    onChange={(e) => {
+                      setSelectedPair(e.target.value);
+                      fetch("/api/news?symbol=" + e.target.value).then(r => r.json()).then(setNewsInfo);
+                    }}
+                    className="bg-slate-900 border border-slate-700 text-white text-xs rounded-xl px-3 py-2 font-bold focus:outline-none focus:border-blue-500"
+                  >
+                    <option value="ALL">🌐 ALL CURRENCIES (Global Macro)</option>
+                    {watchlist.map((w) => (
+                      <option key={w.clean_symbol} value={w.clean_symbol}>
+                        {w.clean_symbol}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              </div>
+
+              {/* High Impact Alert Banner */}
+              {newsInfo && (
+                <div className={`p-4 rounded-xl border flex items-center gap-3 ${
+                  newsInfo.has_high_impact 
+                    ? "bg-rose-500/10 border-rose-500/30 text-rose-400" 
+                    : "bg-emerald-500/10 border-emerald-500/30 text-emerald-400"
+                }`}>
+                  <ShieldAlert className="w-5 h-5 shrink-0" />
+                  <div>
+                    <h4 className="text-xs font-bold uppercase tracking-wider">
+                      {newsInfo.has_high_impact ? `⚠️ HIGH VOLATILITY RISK DETECTED FOR ${selectedPair === 'ALL' ? 'GLOBAL MACRO' : selectedPair}` : `🟢 STABLE LIQUIDITY CONDITIONS FOR ${selectedPair === 'ALL' ? 'GLOBAL MACRO' : selectedPair}`}
+                    </h4>
+                    <p className="text-xs text-slate-300 mt-0.5">
+                      {newsInfo.has_high_impact 
+                        ? "High-impact CPI/NFP or Central Bank rate decision news is active. SMC Order Block entries should be paused 30 mins before/after release to prevent stop-hunts."
+                        : "No high-impact news releases detected within the immediate trading window. Technical SMC Order Blocks & FVGs remain valid."}
+                    </p>
+                  </div>
+                </div>
+              )}
+
+              {/* Macro Events & Headlines Grid */}
+              <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
+                {/* Upcoming Macro Events */}
+                <div className="bg-[#131722] p-6 rounded-2xl border border-slate-800/80 shadow-2xl space-y-4">
+                  <h4 className="text-xs font-bold text-slate-300 uppercase tracking-wider flex items-center gap-2">
+                    <Calendar className="w-4 h-4 text-blue-400" /> Economic Calendar Events (All Currencies — USD, EUR, GBP, JPY)
+                  </h4>
+
+                  {newsInfo?.events && newsInfo.events.length > 0 ? (
+                    <div className="space-y-3">
+                      {newsInfo.events.map((ev: any, idx: number) => (
+                        <div key={idx} className="p-3.5 rounded-xl bg-slate-900/80 border border-slate-800 flex items-center justify-between">
+                          <div className="space-y-1">
+                            <div className="flex items-center gap-2">
+                              <span className={`px-2 py-0.5 rounded text-[10px] font-bold ${
+                                ev.impact === 'HIGH' ? 'bg-rose-500/20 text-rose-400 border border-rose-500/30' :
+                                ev.impact === 'MEDIUM' ? 'bg-amber-500/20 text-amber-400 border border-amber-500/30' :
+                                'bg-slate-800 text-slate-400'
+                              }`}>
+                                {ev.impact} IMPACT
+                              </span>
+                              <span className="text-xs font-bold text-white">{ev.event}</span>
+                            </div>
+                            <p className="text-[11px] text-slate-400">Affected Currency: <strong className="text-slate-200">{ev.currency}</strong></p>
+                          </div>
+                          <div className="text-right font-mono text-xs text-slate-300 font-bold">
+                            {ev.time || "Today"}
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  ) : (
+                    <div className="p-6 text-center bg-slate-900/40 rounded-xl border border-slate-800/80 text-slate-400 text-xs font-semibold">
+                      No upcoming macroeconomic events scheduled for {selectedPair} in the current session.
+                    </div>
+                  )}
+                </div>
+
+                {/* Forex News Headlines */}
+                <div className="bg-[#131722] p-6 rounded-2xl border border-slate-800/80 shadow-2xl space-y-4">
+                  <h4 className="text-xs font-bold text-slate-300 uppercase tracking-wider flex items-center gap-2">
+                    <Globe className="w-4 h-4 text-emerald-400" /> Live Forex News Headlines ({selectedPair})
+                  </h4>
+
+                  {newsInfo?.headlines && newsInfo.headlines.length > 0 ? (
+                    <div className="space-y-3">
+                      {newsInfo.headlines.map((hl: any, idx: number) => (
+                        <div key={idx} className="p-3.5 rounded-xl bg-slate-900/80 border border-slate-800 space-y-1.5">
+                          <div className="flex items-center justify-between">
+                            <span className="text-[10px] font-mono text-slate-400">{hl.published || "Recently"}</span>
+                            <span className={`text-[10px] font-bold px-2 py-0.5 rounded ${
+                              hl.bias === 'BULLISH' ? 'bg-emerald-500/20 text-emerald-400' :
+                              hl.bias === 'BEARISH' ? 'bg-rose-500/20 text-rose-400' :
+                              'bg-slate-800 text-slate-400'
+                            }`}>
+                              {hl.bias || "NEUTRAL"}
+                            </span>
+                          </div>
+                          <h5 className="text-xs font-bold text-white leading-snug">{hl.title}</h5>
+                          <p className="text-[11px] text-slate-400 line-clamp-2">{hl.summary}</p>
+                        </div>
+                      ))}
+                    </div>
+                  ) : (
+                    <div className="p-6 text-center bg-slate-900/40 rounded-xl border border-slate-800/80 text-slate-400 text-xs font-semibold">
+                      No live news headlines published for {selectedPair} at this time.
+                    </div>
+                  )}
+                </div>
+              </div>
+            </div>
+          )}
+
           {/* ================= TAB 5: TRADE JOURNAL & PERFORMANCE ANALYTICS ================= */}
           {activeNavTab === "journal" && (
             <div className="space-y-6">
@@ -1341,9 +1607,25 @@ export default function Dashboard() {
 
                   <button
                     onClick={() => {
+                      const nextVal = !dailyBiasFilterEnabled;
+                      setDailyBiasFilterEnabled(nextVal);
+                      handleRunBacktest(selectedPair, false, dxyFilterEnabled, asianFilterEnabled, newsFilterEnabled, trailingFilterEnabled, nextVal);
+                    }}
+                    className={`px-3 py-2 rounded-xl border text-xs font-bold transition flex items-center gap-1.5 cursor-pointer ${
+                      dailyBiasFilterEnabled 
+                        ? "bg-purple-600/20 text-purple-300 border-purple-500/40 shadow-md shadow-purple-600/10" 
+                        : "bg-slate-900 text-slate-400 border-slate-700 hover:text-white"
+                    }`}
+                  >
+                    <TrendingUp className="w-3.5 h-3.5" />
+                    <span>Daily Bias Filter: {dailyBiasFilterEnabled ? "ON (Day's Bias Only)" : "OFF (All Directions)"}</span>
+                  </button>
+
+                  <button
+                    onClick={() => {
                       const nextVal = !dxyFilterEnabled;
                       setDxyFilterEnabled(nextVal);
-                      handleRunBacktest(selectedPair, false, nextVal);
+                      handleRunBacktest(selectedPair, false, nextVal, asianFilterEnabled, newsFilterEnabled, trailingFilterEnabled, dailyBiasFilterEnabled);
                     }}
                     className={`px-3 py-2 rounded-xl border text-xs font-bold transition flex items-center gap-1.5 cursor-pointer ${
                       dxyFilterEnabled 
@@ -1356,7 +1638,55 @@ export default function Dashboard() {
                   </button>
 
                   <button
-                    onClick={() => handleRunBacktest(selectedPair, true, dxyFilterEnabled)}
+                    onClick={() => {
+                      const nextVal = !asianFilterEnabled;
+                      setAsianFilterEnabled(nextVal);
+                      handleRunBacktest(selectedPair, false, dxyFilterEnabled, nextVal, newsFilterEnabled, trailingFilterEnabled, dailyBiasFilterEnabled);
+                    }}
+                    className={`px-3 py-2 rounded-xl border text-xs font-bold transition flex items-center gap-1.5 cursor-pointer ${
+                      asianFilterEnabled 
+                        ? "bg-amber-600/20 text-amber-300 border-amber-500/40 shadow-md shadow-amber-600/10" 
+                        : "bg-slate-900 text-slate-400 border-slate-700 hover:text-white"
+                    }`}
+                  >
+                    <Clock className="w-3.5 h-3.5" />
+                    <span>Asian Filter: {asianFilterEnabled ? "ON (London/NY Only)" : "OFF (24 Hours)"}</span>
+                  </button>
+
+                  <button
+                    onClick={() => {
+                      const nextVal = !newsFilterEnabled;
+                      setNewsFilterEnabled(nextVal);
+                      handleRunBacktest(selectedPair, false, dxyFilterEnabled, asianFilterEnabled, nextVal, trailingFilterEnabled, dailyBiasFilterEnabled);
+                    }}
+                    className={`px-3 py-2 rounded-xl border text-xs font-bold transition flex items-center gap-1.5 cursor-pointer ${
+                      newsFilterEnabled 
+                        ? "bg-rose-600/20 text-rose-300 border-rose-500/40 shadow-md shadow-rose-600/10" 
+                        : "bg-slate-900 text-slate-400 border-slate-700 hover:text-white"
+                    }`}
+                  >
+                    <Newspaper className="w-3.5 h-3.5" />
+                    <span>News Filter: {newsFilterEnabled ? "ON (±30m Blackout)" : "OFF (All Times)"}</span>
+                  </button>
+
+                  <button
+                    onClick={() => {
+                      const nextVal = !trailingFilterEnabled;
+                      setTrailingFilterEnabled(nextVal);
+                      handleRunBacktest(selectedPair, false, dxyFilterEnabled, asianFilterEnabled, newsFilterEnabled, nextVal, dailyBiasFilterEnabled);
+                    }}
+                    className={`px-3 py-2 rounded-xl border text-xs font-bold transition flex items-center gap-1.5 cursor-pointer ${
+                      trailingFilterEnabled 
+                        ? "bg-emerald-600/20 text-emerald-300 border-emerald-500/40 shadow-md shadow-emerald-600/10" 
+                        : "bg-slate-900 text-slate-400 border-slate-700 hover:text-white"
+                    }`}
+                  >
+                    <Zap className="w-3.5 h-3.5" />
+                    <span>Trailing SL: {trailingFilterEnabled ? "ON (+2.0R Trail / 1:3.0R TP)" : "OFF (Static TP)"}</span>
+                  </button>
+
+                  <button
+                    onClick={() => handleRunBacktest(selectedPair, true, dxyFilterEnabled, asianFilterEnabled, newsFilterEnabled, trailingFilterEnabled, dailyBiasFilterEnabled)}
                     disabled={isBacktesting}
                     className="px-5 py-2 bg-gradient-to-r from-blue-600 to-indigo-600 hover:from-blue-500 hover:to-indigo-500 text-white font-bold text-xs rounded-xl shadow-lg shadow-blue-600/30 transition cursor-pointer flex items-center gap-2 disabled:opacity-50"
                   >
@@ -1543,12 +1873,42 @@ export default function Dashboard() {
                   <p className="text-xs text-slate-400 mt-1">Graph neural network analyzing session patterns, failure nodes & win/loss correlations</p>
                 </div>
 
-                <div className="flex items-center gap-3 w-full md:w-auto">
+                <div className="flex flex-wrap items-center gap-3 w-full md:w-auto">
+                  <div className="flex items-center gap-1 bg-slate-900 p-1 rounded-xl border border-slate-800 text-xs font-bold">
+                    <button
+                      onClick={() => {
+                        setKgMode("latest");
+                        handleFetchKnowledgeGraph(selectedPair, false, "latest");
+                      }}
+                      className={`px-3 py-1.5 rounded-lg transition cursor-pointer ${
+                        kgMode === "latest"
+                          ? "bg-gradient-to-r from-blue-600 to-indigo-600 text-white shadow-md"
+                          : "text-slate-400 hover:text-white"
+                      }`}
+                    >
+                      🔥 Newest Live Scan (Clean View)
+                    </button>
+
+                    <button
+                      onClick={() => {
+                        setKgMode("history");
+                        handleFetchKnowledgeGraph(selectedPair, false, "history");
+                      }}
+                      className={`px-3 py-1.5 rounded-lg transition cursor-pointer ${
+                        kgMode === "history"
+                          ? "bg-gradient-to-r from-purple-600 to-pink-600 text-white shadow-md"
+                          : "text-slate-400 hover:text-white"
+                      }`}
+                    >
+                      📜 Historical Backtest Audit (History)
+                    </button>
+                  </div>
+
                   <select
                     value={selectedPair}
                     onChange={(e) => {
                       setSelectedPair(e.target.value);
-                      handleFetchKnowledgeGraph(e.target.value);
+                      handleFetchKnowledgeGraph(e.target.value, false, kgMode);
                     }}
                     className="bg-slate-900 border border-slate-700 text-white text-xs rounded-xl px-3 py-2 font-bold focus:outline-none focus:border-blue-500"
                   >
@@ -1560,12 +1920,12 @@ export default function Dashboard() {
                   </select>
 
                   <button
-                    onClick={() => handleFetchKnowledgeGraph(selectedPair, true)}
+                    onClick={() => handleFetchKnowledgeGraph(selectedPair, true, kgMode)}
                     disabled={isLoadingKg}
-                    className="px-5 py-2 bg-gradient-to-r from-blue-600 to-indigo-600 hover:from-blue-500 hover:to-indigo-500 text-white font-bold text-xs rounded-xl shadow-lg shadow-blue-600/30 transition cursor-pointer flex items-center gap-2 disabled:opacity-50"
+                    className="px-4 py-2 bg-slate-900 hover:bg-slate-800 text-slate-200 border border-slate-700 font-bold text-xs rounded-xl transition cursor-pointer flex items-center gap-2 disabled:opacity-50"
                   >
                     <RefreshCw className={`w-4 h-4 ${isLoadingKg ? "animate-spin" : ""}`} />
-                    {isLoadingKg ? "Analyzing Graph..." : "Rebuild Graph"}
+                    {isLoadingKg ? "Refreshing..." : "Refresh"}
                   </button>
                 </div>
               </div>
@@ -1582,6 +1942,44 @@ export default function Dashboard() {
 
               {knowledgeGraphData && !isLoadingKg && (
                 <div className="space-y-6">
+                  {/* Quantitative Strategy Audit & Risk Expectancy Bar */}
+                  {knowledgeGraphData.metrics && (
+                    <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+                      <div className="bg-[#131722] p-4 rounded-xl border border-slate-800/80 space-y-1 shadow-lg">
+                        <div className="text-[11px] font-bold text-slate-400 uppercase tracking-wider">Average RRR & Win Rate</div>
+                        <div className="text-lg font-black text-amber-400 font-mono">
+                          1:{knowledgeGraphData.metrics.reward_risk_ratio} R <span className="text-xs font-semibold text-slate-400">({knowledgeGraphData.metrics.win_rate_percent}% WR)</span>
+                        </div>
+                        <div className="text-[10px] text-slate-400">Avg Win: +${knowledgeGraphData.metrics.avg_win_usd} | Loss: -${knowledgeGraphData.metrics.avg_loss_usd}</div>
+                      </div>
+
+                      <div className="bg-[#131722] p-4 rounded-xl border border-slate-800/80 space-y-1 shadow-lg">
+                        <div className="text-[11px] font-bold text-slate-400 uppercase tracking-wider">Mathematical Expectancy</div>
+                        <div className={`text-lg font-black font-mono ${knowledgeGraphData.metrics.expectancy_usd >= 0 ? "text-emerald-400" : "text-rose-400"}`}>
+                          ${knowledgeGraphData.metrics.expectancy_usd} <span className="text-xs font-semibold text-slate-400">/ trade</span>
+                        </div>
+                        <div className="text-[10px] text-slate-400">Net Return PnL: ${knowledgeGraphData.metrics.total_pnl}</div>
+                      </div>
+
+                      <div className="bg-[#131722] p-4 rounded-xl border border-slate-800/80 space-y-1 shadow-lg">
+                        <div className="text-[11px] font-bold text-slate-400 uppercase tracking-wider">Max Drawdown & Streak</div>
+                        <div className="text-lg font-black text-rose-400 font-mono">
+                          {knowledgeGraphData.metrics.max_drawdown_percent}% <span className="text-xs font-semibold text-slate-400">({knowledgeGraphData.metrics.max_consec_losses} Max Losses)</span>
+                        </div>
+                        <div className="text-[10px] text-slate-400">Peak-to-Trough Risk Limit</div>
+                      </div>
+
+                      <div className="bg-[#131722] p-4 rounded-xl border border-slate-800/80 space-y-1 shadow-lg">
+                        <div className="text-[11px] font-bold text-slate-400 uppercase tracking-wider">Directional Bias (BUY / SELL)</div>
+                        <div className="text-sm font-black font-mono text-white flex items-center justify-between pt-1">
+                          <span className="text-emerald-400">BUY: {knowledgeGraphData.long_stats?.win_rate || 0}% WR</span>
+                          <span className="text-rose-400">SELL: {knowledgeGraphData.short_stats?.win_rate || 0}% WR</span>
+                        </div>
+                        <div className="text-[10px] text-slate-400 pt-0.5">BUY PnL: ${knowledgeGraphData.long_stats?.pnl || 0} | SELL PnL: ${knowledgeGraphData.short_stats?.pnl || 0}</div>
+                      </div>
+                    </div>
+                  )}
+
                   {/* Top Interactive Graph Canvas */}
                   <div className="bg-[#131722] p-6 rounded-2xl border border-slate-800/80 shadow-2xl space-y-4">
                     <div className="flex items-center justify-between">
@@ -1623,16 +2021,23 @@ export default function Dashboard() {
                         {/* Render Connecting Edges (Weighted Lines) */}
                         {(() => {
                           const coords: Record<string, { x: number; y: number }> = {
-                            hub: { x: 400, y: 200 },
+                            hub: { x: kgMode === "latest" ? 180 : 400, y: 200 },
+                            rsi_node: { x: 450, y: 90 },
+                            smc_node: { x: 450, y: 200 },
+                            dxy_node: { x: 450, y: 310 },
+                            verdict_node: { x: 690, y: 200 },
+                            dxy_aligned: { x: 400, y: 65 },
+                            dxy_off: { x: 400, y: 190 },
+                            dxy_unaligned: { x: 400, y: 335 },
                             win_node: { x: 620, y: 110 },
                             loss_node: { x: 620, y: 290 },
-                            sess_lon: { x: 180, y: 90 },
-                            sess_new: { x: 180, y: 170 },
-                            sess_asi: { x: 180, y: 250 },
-                            sess_off: { x: 180, y: 330 },
+                            sess_lon: { x: 170, y: 80 },
+                            sess_new: { x: 170, y: 160 },
+                            sess_asi: { x: 170, y: 240 },
+                            sess_off: { x: 170, y: 320 },
                             "cause_asia": { x: 740, y: 360 },
                             "cause_off-": { x: 740, y: 300 },
-                            "cause_coun": { x: 740, y: 240 },
+                            "cause_dxy ": { x: 740, y: 240 },
                             "cause_stop": { x: 740, y: 180 }
                           };
 
@@ -1735,26 +2140,51 @@ export default function Dashboard() {
                         return (
                           <div
                             key={idx}
-                            className={`p-2.5 rounded-xl border text-center transition ${
+                            className={`p-2 rounded-xl border text-center transition ${
                               !hasTrades
-                                ? "bg-slate-900/40 border-slate-800/40 text-slate-600"
+                                ? "bg-slate-900/40 border-slate-800/60 text-slate-600"
                                 : isHigh
-                                ? "bg-emerald-500/15 border-emerald-500/30 text-emerald-300"
-                                : "bg-rose-500/15 border-rose-500/30 text-rose-300"
+                                ? "bg-emerald-500/10 border-emerald-500/30 text-emerald-400"
+                                : "bg-rose-500/10 border-rose-500/30 text-rose-400"
                             }`}
                           >
-                            <span className="text-[10px] font-mono block font-bold text-slate-400">{hm.hour}</span>
-                            <span className="text-xs font-extrabold font-mono block mt-1">
+                            <div className="text-[10px] font-mono font-semibold">{hm.hour}</div>
+                            <div className="text-xs font-extrabold font-mono mt-0.5">
                               {hasTrades ? `${hm.win_rate}%` : "-"}
-                            </span>
-                            <span className="text-[9px] font-mono block text-slate-500 mt-0.5">
-                              {hm.total_trades} trades
-                            </span>
+                            </div>
+                            <div className="text-[9px] text-slate-400 mt-0.5">
+                              {hasTrades ? `${hm.wins}W/${hm.losses}L` : "0 trades"}
+                            </div>
                           </div>
                         );
                       })}
                     </div>
                   </div>
+
+                  {/* Day-of-Week Performance Matrix */}
+                  {knowledgeGraphData.day_matrix && (
+                    <div className="bg-[#131722] p-6 rounded-2xl border border-slate-800/80 shadow-2xl space-y-4">
+                      <h4 className="text-xs font-bold text-slate-300 uppercase tracking-wider flex items-center gap-2">
+                        <Calendar className="w-4 h-4 text-emerald-400" /> Day-of-Week Performance Matrix ({selectedPair})
+                      </h4>
+                      <div className="grid grid-cols-2 sm:grid-cols-5 gap-3">
+                        {knowledgeGraphData.day_matrix.map((dm: any) => (
+                          <div key={dm.day} className="p-3.5 bg-slate-900/80 rounded-xl border border-slate-800 space-y-1 text-center">
+                            <div className="text-xs font-bold text-white">{dm.day}</div>
+                            <div className={`text-base font-black font-mono ${dm.win_rate >= 50 ? "text-emerald-400" : "text-rose-400"}`}>
+                              {dm.win_rate}% WR
+                            </div>
+                            <div className="text-[10px] text-slate-400 font-mono">
+                              {dm.wins}W / {dm.losses}L ({dm.total} trades)
+                            </div>
+                            <div className={`text-[10px] font-bold font-mono ${dm.pnl >= 0 ? "text-emerald-400" : "text-rose-400"}`}>
+                              ${dm.pnl}
+                            </div>
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+                  )}
 
                   {/* AI Strategy Optimization Playbook */}
                   <div className="bg-[#131722] p-6 rounded-2xl border border-slate-800/80 shadow-2xl space-y-4">
@@ -1801,7 +2231,7 @@ export default function Dashboard() {
                           className="bg-slate-900 border border-slate-700 text-white text-xs rounded-xl px-3 py-2 font-semibold focus:outline-none focus:border-blue-500 w-full sm:w-48"
                         />
                         <button
-                          onClick={handleSaveStrategySnapshot}
+                          onClick={handleSaveStrategyVersion}
                           className="px-4 py-2 bg-gradient-to-r from-emerald-600 to-teal-600 hover:from-emerald-500 hover:to-teal-500 text-white font-bold text-xs rounded-xl shadow-lg shadow-emerald-600/25 transition cursor-pointer shrink-0 flex items-center gap-1.5"
                         >
                           <Plus className="w-3.5 h-3.5" /> Save Snapshot

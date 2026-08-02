@@ -163,15 +163,15 @@ class Database:
     # --- Backtest Cache CRUD ---
 
     @classmethod
-    def get_backtest(cls, symbol: str, period: str, capital: float, dxy_filter: bool = False) -> Optional[Dict[str, Any]]:
+    def get_backtest(cls, symbol: str, period: str, capital: float, dxy_filter: bool = False, asian_filter: bool = False, news_filter: bool = False, trailing_filter: bool = False, daily_bias_filter: bool = True) -> Optional[Dict[str, Any]]:
         clean_sym = symbol.upper().replace("=X", "").replace("=F", "")
-        cache_key = f"{clean_sym}_{period}_{capital}_dxy{1 if dxy_filter else 0}"
+        cache_key = f"{clean_sym}_{period}_{capital}_dxy{1 if dxy_filter else 0}_asian{1 if asian_filter else 0}_news{1 if news_filter else 0}_trail{1 if trailing_filter else 0}_bias{1 if daily_bias_filter else 0}"
         return cls.get_cache(f"backtest_{cache_key}")
 
     @classmethod
-    def save_backtest(cls, symbol: str, period: str, capital: float, data: Dict[str, Any], dxy_filter: bool = False):
+    def save_backtest(cls, symbol: str, period: str, capital: float, data: Dict[str, Any], dxy_filter: bool = False, asian_filter: bool = False, news_filter: bool = False, trailing_filter: bool = False, daily_bias_filter: bool = True):
         clean_sym = symbol.upper().replace("=X", "").replace("=F", "")
-        cache_key = f"{clean_sym}_{period}_{capital}_dxy{1 if dxy_filter else 0}"
+        cache_key = f"{clean_sym}_{period}_{capital}_dxy{1 if dxy_filter else 0}_asian{1 if asian_filter else 0}_news{1 if news_filter else 0}_trail{1 if trailing_filter else 0}_bias{1 if daily_bias_filter else 0}"
         cls.set_cache(f"backtest_{cache_key}", data)
 
     # --- General App Cache CRUD ---
@@ -198,7 +198,16 @@ class Database:
                     data_json = excluded.data_json,
                     last_updated = excluded.last_updated
             """, (key, json.dumps(data), now_iso))
+    @classmethod
+    def clear_all_cache(cls):
+        with cls.get_connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute("DELETE FROM knowledge_graphs")
+            cursor.execute("DELETE FROM backtest_cache")
+            cursor.execute("DELETE FROM app_cache")
+            cursor.execute("DELETE FROM signals_history")
             conn.commit()
+            print("[DATABASE] All database caches & historical backtest tables purged cleanly.")
 
 # Initialize DB when module is imported
 Database.init_db()

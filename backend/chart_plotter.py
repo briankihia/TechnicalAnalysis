@@ -130,19 +130,22 @@ class ChartPlotter:
             entry_p = signal.price
             sl_p = signal.stop_loss
             tp_p = signal.take_profit
+            trail_p = getattr(signal, 'trail_trigger', entry_p + 2.0 * abs(entry_p - sl_p) if getattr(signal, 'direction', 'BUY') == 'BUY' else entry_p - 2.0 * abs(entry_p - sl_p))
 
             ax.axhline(y=entry_p, color='#00bcd4', linestyle='--', linewidth=1.5, label=f'Entry: {entry_p:.5f}')
 
             if getattr(signal, 'direction', 'BUY') == 'BUY':
                 ax.axhspan(entry_p, tp_p, color='#26a69a', alpha=0.18)
-                ax.axhline(y=tp_p, color='#26a69a', linestyle='-', linewidth=1.5, label=f'TP: {tp_p:.5f}')
+                ax.axhline(y=tp_p, color='#26a69a', linestyle='-', linewidth=1.5, label=f'TP (1:3.0R): {tp_p:.5f}')
+                ax.axhline(y=trail_p, color='#f59e0b', linestyle=':', linewidth=1.5, label=f'Trail (+2.0R): {trail_p:.5f}')
                 ax.axhspan(sl_p, entry_p, color='#ef5350', alpha=0.18)
                 ax.axhline(y=sl_p, color='#ef5350', linestyle='-', linewidth=1.5, label=f'SL: {sl_p:.5f}')
             else:
                 ax.axhspan(entry_p, sl_p, color='#ef5350', alpha=0.18)
                 ax.axhline(y=sl_p, color='#ef5350', linestyle='-', linewidth=1.5, label=f'SL: {sl_p:.5f}')
+                ax.axhline(y=trail_p, color='#f59e0b', linestyle=':', linewidth=1.5, label=f'Trail (+2.0R): {trail_p:.5f}')
                 ax.axhspan(tp_p, entry_p, color='#26a69a', alpha=0.18)
-                ax.axhline(y=tp_p, color='#26a69a', linestyle='-', linewidth=1.5, label=f'TP: {tp_p:.5f}')
+                ax.axhline(y=tp_p, color='#26a69a', linestyle='-', linewidth=1.5, label=f'TP (1:3.0R): {tp_p:.5f}')
 
             # Draw Pattern Shape Overlay ("W" or "M") if provided
             if pattern_info:
@@ -274,6 +277,7 @@ class ChartPlotter:
         os.makedirs(output_dir, exist_ok=True)
         clean_symbol = symbol.replace("=X", "").replace("=F", "")
 
+        fig, axes = plt.subplots(2, 2, figsize=(18, 11), facecolor='#131722')
         verdict_str = getattr(signal, 'verdict', '4-TIMEFRAME DAY TRADE CONFLUENCE') if signal else '4-TIMEFRAME ANALYSIS'
         clean_verdict = ''.join([c for c in verdict_str if ord(c) < 128]).strip()
         fig.suptitle(f"{clean_symbol} — {clean_verdict}", color='white', fontsize=13, weight='bold', y=0.985)

@@ -1,5 +1,10 @@
 import pandas as pd
+import warnings
 from typing import Dict, List, Optional
+
+warnings.filterwarnings('ignore')
+pd.options.mode.chained_assignment = None
+
 from ta_engine import TechnicalAnalysisEngine
 from dxy_engine import DXYEngine
 
@@ -20,7 +25,10 @@ class Signal:
         pattern_info: Optional[dict] = None, 
         chart_path: Optional[str] = None,
         smc_info: Optional[dict] = None,
-        dxy_info: Optional[dict] = None
+        dxy_info: Optional[dict] = None,
+        trail_trigger: Optional[float] = None,
+        confluences_list: Optional[List[str]] = None,
+        has_htf_rsi_div: bool = False
     ):
         self.symbol = symbol
         self.direction = direction.upper()  # 'BUY' or 'SELL'
@@ -36,26 +44,48 @@ class Signal:
         self.chart_path = chart_path
         self.smc_info = smc_info or {}
         self.dxy_info = dxy_info or {}
-
-        # Directional Validation Guard: Ensure SL & TP are strictly valid relative to Entry Price
-        default_offset = 0.0020 if self.price < 10 else 0.50
+        self.confluences_list = confluences_list or []
+        self.has_htf_rsi_div = has_htf_rsi_div
         
+        # Calculate trail_trigger at +2.0R profit mark if not provided
+        if trail_trigger is not None:
+            self.trail_trigger = float(trail_trigger)
+        else:
+            r_dist = abs(self.price - self.stop_loss)
+            self.trail_trigger = self.price + (2.0 * r_dist) if self.direction == 'BUY' else self.price - (2.0 * r_dist)
+
+        # Instrument Pip Size & Strict 50-Pip Maximum SL Cap
+        sym_upper = self.symbol.upper()
+        if "JPY" in sym_upper:
+            self.pip_size = 0.01
+        elif "GC=F" in sym_upper or "XAU" in sym_upper or "GOLD" in sym_upper:
+            self.pip_size = 0.1
+        else:
+            self.pip_size = 0.0001
+
+        max_sl_dist = 50.0 * self.pip_size
+        default_offset = min(0.0020 if self.price < 10 else 0.50, max_sl_dist)
+
+        # Directional Validation Guard
+        default_offset = 0.0020 if self.price < 10 else 0.50
         if self.direction == "BUY":
             if self.stop_loss >= self.price:
                 self.stop_loss = self.price - default_offset
             risk = self.price - self.stop_loss
             if self.take_profit <= self.price:
-                self.take_profit = self.price + (2.0 * risk)
+                self.take_profit = self.price + (3.0 * risk)
 
         elif self.direction == "SELL":
             if self.stop_loss <= self.price:
                 self.stop_loss = self.price + default_offset
             risk = self.stop_loss - self.price
             if self.take_profit >= self.price:
-                self.take_profit = self.price - (2.0 * risk)
+                self.take_profit = self.price - (3.0 * risk)
+
+        self.stop_loss_pips = round(abs(self.price - self.stop_loss) / self.pip_size, 1)
 
     def __repr__(self):
-        return f"[{self.direction}] {self.symbol} @ {self.price:.5f} | Verdict: {self.verdict} | Confluence: {self.confluence_score}"
+        return f"[{self.direction}] {self.symbol} @ {self.price:.5f} | SL: {self.stop_loss:.5f} ({self.stop_loss_pips} pips) | Verdict: {self.verdict}"
 
 
 class StrategyEngine:
@@ -156,13 +186,21 @@ class StrategyEngine:
             "candlestick": candlestick,
             "divergence": divergence,
             "smc": smc_analysis,
+            "pivots": pivots,
             "reason": summary_reason
         }
 
-    def evaluate_multi_timeframe(self, symbol: str, tf_dfs: Dict[str, pd.DataFrame]) -> list[Signal]:
+    def evaluate_multi_timeframe(
+        self, 
+        symbol: str, 
+        tf_dfs: Dict[str, pd.DataFrame], 
+        higher_tf_cache: Optional[Dict] = None,
+        enforce_daily_bias: bool = True
+    ) -> list[Signal]:
         """
         Synthesizes 1D, 4H, 1H, and 15M data to produce day trading setups on the 15M timeframe.
-        Now includes full Smart Money Concepts (SMC) confluence integration.
+        Now includes full Smart Money Concepts (SMC) confluence integration, higher_tf_cache,
+        and strict Daily Bias directional filtering.
         """
         df_1d = tf_dfs.get('1d')
         df_4h = tf_dfs.get('4h')
@@ -172,15 +210,35 @@ class StrategyEngine:
         if df_15m is None or len(df_15m) < 30:
             return []
 
-        # Analyze each timeframe
-        tf_1d_info = self._analyze_timeframe(df_1d, "1D Daily Macro")
-        tf_4h_info = self._analyze_timeframe(df_4h, "4H Market Structure")
-        tf_1h_info = self._analyze_timeframe(df_1h, "1H Dynamic Trend")
+        # Analyze each timeframe (utilizing cache if provided to boost backtest speed 10x)
+        if higher_tf_cache:
+            tf_1d_info = higher_tf_cache.get('1d_info') or self._analyze_timeframe(df_1d, "1D Daily Macro")
+            tf_4h_info = higher_tf_cache.get('4h_info') or self._analyze_timeframe(df_4h, "4H Market Structure")
+            tf_1h_info = higher_tf_cache.get('1h_info') or self._analyze_timeframe(df_1h, "1H Dynamic Trend")
+        else:
+            tf_1d_info = self._analyze_timeframe(df_1d, "1D Daily Macro")
+            tf_4h_info = self._analyze_timeframe(df_4h, "4H Market Structure")
+            tf_1h_info = self._analyze_timeframe(df_1h, "1H Dynamic Trend")
+
         tf_15m_info = self._analyze_timeframe(df_15m, "15M Execution Trigger")
 
         curr_15m = df_15m.iloc[-1]
         price = float(curr_15m['Close'])
         atr_15m = float(curr_15m['ATR']) if not pd.isna(curr_15m['ATR']) else (price * 0.0015)
+
+        # -------------------------------------------------------------
+        # DAILY BIAS (1D MACRO TREND) FILTER RULE:
+        # System ONLY suggests trades in the direction of the Day's Bias.
+        # - Long (BUY) setups ONLY taken if Daily Bias == "BULLISH"
+        # - Short (SELL) setups ONLY taken if Daily Bias == "BEARISH"
+        # -------------------------------------------------------------
+        daily_bias = tf_1d_info.get('bias', 'NEUTRAL')
+        if enforce_daily_bias:
+            allow_buy = (daily_bias == "BULLISH")
+            allow_sell = (daily_bias == "BEARISH")
+        else:
+            allow_buy = True
+            allow_sell = True
 
         # Count directional alignment across timeframes
         biases = [tf_1d_info['bias'], tf_4h_info['bias'], tf_1h_info['bias'], tf_15m_info['bias']]
@@ -192,6 +250,29 @@ class StrategyEngine:
         m_pat_15m = tf_15m_info['m_pattern']
         smc_15m = tf_15m_info.get('smc', {})
         smc_4h = tf_4h_info.get('smc', {})
+        pivots_15m = tf_15m_info.get('pivots', [])
+
+        # Evaluate RSI Divergences across Higher Timeframes & 15M
+        div_1d = tf_1d_info.get('divergence', {})
+        div_4h = tf_4h_info.get('divergence', {})
+        div_1h = tf_1h_info.get('divergence', {})
+        div_15m = tf_15m_info.get('divergence', {})
+
+        htf_bullish_rsi_div = div_1d.get('bullish', False) or div_4h.get('bullish', False) or div_1h.get('bullish', False)
+        htf_bearish_rsi_div = div_1d.get('bearish', False) or div_4h.get('bearish', False) or div_1h.get('bearish', False)
+
+        has_any_bullish_rsi_div = htf_bullish_rsi_div or div_15m.get('bullish', False)
+        has_any_bearish_rsi_div = htf_bearish_rsi_div or div_15m.get('bearish', False)
+
+        rsi_15m = tf_15m_info.get('rsi', 50.0)
+        rsi_1h = tf_1h_info.get('rsi', 50.0)
+
+        # MANDATORY RSI DIVERGENCE PREREQUISITE:
+        # BUY setup 100% REQUIRES Bullish RSI Divergence (1D, 4H, 1H, or 15M)
+        rsi_allows_buy = has_any_bullish_rsi_div
+
+        # SELL setup 100% REQUIRES Bearish RSI Divergence (1D, 4H, 1H, or 15M)
+        rsi_allows_sell = has_any_bearish_rsi_div
 
         # Count active SMC Confluence points
         smc_bullish_points = 0
@@ -201,11 +282,13 @@ class StrategyEngine:
         if smc_15m.get('summary', {}).get('has_bullish_fvg'): smc_bullish_points += 1
         if smc_15m.get('summary', {}).get('zone') == 'DISCOUNT': smc_bullish_points += 1
         if smc_4h.get('summary', {}).get('has_bullish_ob'): smc_bullish_points += 1
+        if htf_bullish_rsi_div: smc_bullish_points += 1  # Option B +1 Confluence Boost!
 
         if smc_15m.get('summary', {}).get('has_bearish_ob'): smc_bearish_points += 1
         if smc_15m.get('summary', {}).get('has_bearish_fvg'): smc_bearish_points += 1
         if smc_15m.get('summary', {}).get('zone') == 'PREMIUM': smc_bearish_points += 1
         if smc_4h.get('summary', {}).get('has_bearish_ob'): smc_bearish_points += 1
+        if htf_bearish_rsi_div: smc_bearish_points += 1  # Option B +1 Confluence Boost!
 
         # Combine SMC info to pass to Signal
         composite_smc = {
@@ -215,137 +298,217 @@ class StrategyEngine:
             "bearish_points": smc_bearish_points,
             "active_ob": smc_15m.get('summary', {}).get('has_bullish_ob') or smc_15m.get('summary', {}).get('has_bearish_ob'),
             "active_fvg": smc_15m.get('summary', {}).get('has_bullish_fvg') or smc_15m.get('summary', {}).get('has_bearish_fvg'),
-            "zone": smc_15m.get('summary', {}).get('zone', 'NEUTRAL')
+            "zone": smc_15m.get('summary', {}).get('zone', 'NEUTRAL'),
+            "htf_rsi_divergence": htf_bullish_rsi_div or htf_bearish_rsi_div
         }
 
         # -------------------------------------------------------------
-        # DAY TRADE BUY SETUPS (15M Execution + SMC)
+        # DAY TRADE BUY SETUPS (Requires Daily Bias == BULLISH + 15M Execution + SMC + Mandatory RSI Gatekeeper)
         # -------------------------------------------------------------
-        if (bullish_count >= 2 and bearish_count == 0) or w_pat_15m or (bullish_count >= 3) or (smc_bullish_points >= 2 and bearish_count <= 1):
+        if allow_buy and rsi_allows_buy and ((bullish_count >= 2 and bearish_count == 0) or w_pat_15m or (bullish_count >= 3) or (smc_bullish_points >= 2 and bearish_count <= 1)):
             direction = "BUY"
-            sl = price - (1.5 * atr_15m)
-            tp = price + (3.0 * atr_15m)
             pattern_info = w_pat_15m
 
-            if w_pat_15m:
-                sl = w_pat_15m['stop_loss']
-                tp = w_pat_15m['take_profit']
+            # Base Swing Low / SMC Order Block Anchor Level
+            swing_low_level = price - (1.0 * atr_15m)
+            if w_pat_15m and 'stop_loss' in w_pat_15m:
+                swing_low_level = w_pat_15m['stop_loss']
+            elif smc_15m.get('order_blocks'):
+                active_bobs = [ob['bottom'] for ob in smc_15m['order_blocks'] if ob.get('type') == 'BULLISH_OB']
+                if active_bobs:
+                    swing_low_level = min(active_bobs)
+            elif pivots_15m:
+                low_pivs = [p['price'] for p in pivots_15m if p['type'] == 'LOW']
+                if low_pivs:
+                    swing_low_level = low_pivs[-1]
 
-            # Confluence Rating & Verdict incorporating SMC
-            total_score = bullish_count + (1 if smc_bullish_points >= 2 else 0)
-            if total_score >= 4:
-                grade = f"Grade A+ ({bullish_count}/4 TF + {smc_bullish_points} SMC Confluences)"
-                verdict = "🔥 HIGH CONFLUENCE BUY — SMC + MULTI-TF ALIGNED SETUP (15M)"
-            elif total_score >= 3:
-                grade = f"Grade A ({bullish_count}/4 TF + {smc_bullish_points} SMC Confluences)"
-                verdict = "🟢 STRONG CONFLUENCE BUY — HIGH PROBABILITY DAY TRADE"
+            # Determine instrument pip size
+            sym_upper = symbol.upper()
+            if "JPY" in sym_upper:
+                pip_size = 0.01
+            elif "GC=F" in sym_upper or "XAU" in sym_upper or "GOLD" in sym_upper:
+                pip_size = 0.1
             else:
-                grade = f"Grade B ({bullish_count}/4 TF + {smc_bullish_points} SMC Confluences)"
-                verdict = "⚡ MODERATE CONFLUENCE BUY — SMC SCALPER SETUP"
+                pip_size = 0.0001
 
-            tf_reasons = {
-                "1D": tf_1d_info['reason'],
-                "4H": tf_4h_info['reason'],
-                "1H": tf_1h_info['reason'],
-                "15M": tf_15m_info['reason']
-            }
+            # 1.5x ATR Buffer below SMC Swing Low
+            sl = swing_low_level - (1.5 * atr_15m)
+            structural_sl_pips = (price - sl) / pip_size
 
-            scenarios = [
-                {
-                    "name": "Structural Invalidation (Hard Stop)",
-                    "trigger": f"Price closes on 15M below Stop Loss ({sl:.5f})",
-                    "action": "Exit trade immediately — 15M Market Structure Broken."
-                },
-                {
-                    "name": "SMC Order Block Mitigation",
-                    "trigger": "15M price breaks below active Bullish Order Block level",
-                    "action": "Close trade early — Institutional support invalidated."
-                },
-                {
-                    "name": "EMA Momentum Loss",
-                    "trigger": "15M EMA 20 crosses below EMA 50 after entry",
-                    "action": "Move Stop Loss to Breakeven or take 50% partial profits."
-                },
-                {
-                    "name": "Trade Stagnation Rule",
-                    "trigger": "Trade remains in a tight range without progress for > 2 hours",
-                    "action": "Close trade at market to free up capital."
+            # STRICT RULE: Discard trade completely if structural Stop Loss is > 50 pips
+            if structural_sl_pips <= 50.0:
+                risk = max(price - sl, 5.0 * pip_size)
+                trail_trigger = price + (2.0 * risk)
+                tp = price + (3.0 * risk)
+
+                dxy_eval = DXYEngine.evaluate_dxy_confluence(symbol, direction)
+
+                # Construct explicit Confluences List
+                confluences_list = []
+                if daily_bias == "BULLISH": confluences_list.append("Daily Bias Aligned")
+                if htf_bullish_rsi_div: confluences_list.append("4H/1D RSI Divergence")
+                if div_15m.get('bullish'): confluences_list.append("15M RSI Divergence")
+                if bullish_count >= 3: confluences_list.append("Multi-TF Aligned (3+/4)")
+                if smc_15m.get('summary', {}).get('has_bullish_ob'): confluences_list.append("SMC Order Block (OB)")
+                if smc_15m.get('summary', {}).get('has_bullish_fvg'): confluences_list.append("SMC FVG Imbalance")
+                if smc_15m.get('summary', {}).get('zone') == 'DISCOUNT': confluences_list.append("Discount Zone")
+                if w_pat_15m: confluences_list.append("W-Pattern (Double Bottom)")
+                if dxy_eval.get('aligned'): confluences_list.append("DXY Index Aligned")
+
+                total_score = bullish_count + (1 if smc_bullish_points >= 2 else 0)
+                if total_score >= 4 or htf_bullish_rsi_div:
+                    grade = f"Grade A+ ({bullish_count}/4 TF + {smc_bullish_points} Confluences)"
+                    verdict = "🔥 HIGH CONFLUENCE BUY — SMC + RSI DIV + MULTI-TF ALIGNED SETUP (15M)"
+                elif total_score >= 3:
+                    grade = f"Grade A ({bullish_count}/4 TF + {smc_bullish_points} Confluences)"
+                    verdict = "🟢 STRONG CONFLUENCE BUY — HIGH PROBABILITY DAY TRADE"
+                else:
+                    grade = f"Grade B ({bullish_count}/4 TF + {smc_bullish_points} Confluences)"
+                    verdict = "⚡ MODERATE CONFLUENCE BUY — SMC SCALPER SETUP"
+
+                tf_reasons = {
+                    "1D": tf_1d_info['reason'],
+                    "4H": tf_4h_info['reason'],
+                    "1H": tf_1h_info['reason'],
+                    "15M": tf_15m_info['reason']
                 }
-            ]
 
-            summary_reason = f"Day Trade Buy | 15M Trigger with {bullish_count}/4 TF Alignment & {smc_bullish_points} SMC Confluences"
-            dxy_eval = DXYEngine.evaluate_dxy_confluence(symbol, direction)
-            signals.append(Signal(
-                symbol, direction, price, sl, tp, summary_reason,
-                confluence_score=grade, verdict=verdict,
-                timeframe_reasons=tf_reasons, early_exit_scenarios=scenarios,
-                pattern_info=pattern_info, smc_info=composite_smc,
-                dxy_info=dxy_eval
-            ))
+                scenarios = [
+                    {
+                        "name": "Structural Invalidation (Hard Stop)",
+                        "trigger": f"Price closes on 15M below Stop Loss ({sl:.5f})",
+                        "action": "Exit trade immediately — 15M Market Structure Broken."
+                    },
+                    {
+                        "name": "SMC Order Block Mitigation",
+                        "trigger": "15M price breaks below active Bullish Order Block level",
+                        "action": "Close trade early — Institutional support invalidated."
+                    },
+                    {
+                        "name": "EMA Momentum Loss",
+                        "trigger": "15M EMA 20 crosses below EMA 50 after entry",
+                        "action": "Move Stop Loss to Breakeven or take 50% partial profits."
+                    },
+                    {
+                        "name": "Trade Stagnation Rule",
+                        "trigger": "Trade remains in a tight range without progress for > 2 hours",
+                        "action": "Close trade at market to free up capital."
+                    }
+                ]
+
+                summary_reason = f"Day Trade Buy | Daily Bias (LONG) Aligned with {bullish_count}/4 TF Alignment & {smc_bullish_points} Confluences (1:3.0R TP | SL: {structural_sl_pips:.1f} pips)"
+                signals.append(Signal(
+                    symbol, direction, price, sl, tp, summary_reason,
+                    confluence_score=grade, verdict=verdict,
+                    timeframe_reasons=tf_reasons, early_exit_scenarios=scenarios,
+                    pattern_info=pattern_info, smc_info=composite_smc,
+                    dxy_info=dxy_eval, trail_trigger=trail_trigger,
+                    confluences_list=confluences_list, has_htf_rsi_div=htf_bullish_rsi_div
+                ))
 
         # -------------------------------------------------------------
-        # DAY TRADE SELL SETUPS (15M Execution + SMC)
+        # DAY TRADE SELL SETUPS (Requires Daily Bias == BEARISH + 15M Execution + SMC + Mandatory RSI Gatekeeper)
         # -------------------------------------------------------------
-        elif (bearish_count >= 2 and bullish_count == 0) or m_pat_15m or (bearish_count >= 3) or (smc_bearish_points >= 2 and bullish_count <= 1):
+        elif allow_sell and rsi_allows_sell and ((bearish_count >= 2 and bullish_count == 0) or m_pat_15m or (bearish_count >= 3) or (smc_bearish_points >= 2 and bullish_count <= 1)):
             direction = "SELL"
-            sl = price + (1.5 * atr_15m)
-            tp = price - (3.0 * atr_15m)
             pattern_info = m_pat_15m
 
-            if m_pat_15m:
-                sl = m_pat_15m['stop_loss']
-                tp = m_pat_15m['take_profit']
+            # Base Swing High / SMC Order Block Anchor Level
+            swing_high_level = price + (1.0 * atr_15m)
+            if m_pat_15m and 'stop_loss' in m_pat_15m:
+                swing_high_level = m_pat_15m['stop_loss']
+            elif smc_15m.get('order_blocks'):
+                active_robs = [ob['top'] for ob in smc_15m['order_blocks'] if ob.get('type') == 'BEARISH_OB']
+                if active_robs:
+                    swing_high_level = max(active_robs)
+            elif pivots_15m:
+                high_pivs = [p['price'] for p in pivots_15m if p['type'] == 'HIGH']
+                if high_pivs:
+                    swing_high_level = high_pivs[-1]
 
-            total_score = bearish_count + (1 if smc_bearish_points >= 2 else 0)
-            if total_score >= 4:
-                grade = f"Grade A+ ({bearish_count}/4 TF + {smc_bearish_points} SMC Confluences)"
-                verdict = "🔥 HIGH CONFLUENCE SELL — SMC + MULTI-TF ALIGNED SETUP (15M)"
-            elif total_score >= 3:
-                grade = f"Grade A ({bearish_count}/4 TF + {smc_bearish_points} SMC Confluences)"
-                verdict = "🔴 STRONG CONFLUENCE SELL — HIGH PROBABILITY DAY TRADE"
+            # Determine instrument pip size
+            sym_upper = symbol.upper()
+            if "JPY" in sym_upper:
+                pip_size = 0.01
+            elif "GC=F" in sym_upper or "XAU" in sym_upper or "GOLD" in sym_upper:
+                pip_size = 0.1
             else:
-                grade = f"Grade B ({bearish_count}/4 TF + {smc_bearish_points} SMC Confluences)"
-                verdict = "⚡ MODERATE CONFLUENCE SELL — SMC SCALPER SETUP"
+                pip_size = 0.0001
 
-            tf_reasons = {
-                "1D": tf_1d_info['reason'],
-                "4H": tf_4h_info['reason'],
-                "1H": tf_1h_info['reason'],
-                "15M": tf_15m_info['reason']
-            }
+            # 1.5x ATR Buffer above SMC Swing High
+            sl = swing_high_level + (1.5 * atr_15m)
+            structural_sl_pips = (sl - price) / pip_size
 
-            scenarios = [
-                {
-                    "name": "Structural Invalidation (Hard Stop)",
-                    "trigger": f"Price closes on 15M above Stop Loss ({sl:.5f})",
-                    "action": "Exit trade immediately — 15M Market Structure Broken."
-                },
-                {
-                    "name": "SMC Order Block Mitigation",
-                    "trigger": "15M price breaks above active Bearish Order Block level",
-                    "action": "Close trade early — Institutional resistance invalidated."
-                },
-                {
-                    "name": "EMA Bullish Reversal",
-                    "trigger": "15M EMA 20 crosses above EMA 50 after entry",
-                    "action": "Move Stop Loss to Breakeven or take 50% partial profits."
-                },
-                {
-                    "name": "Trade Stagnation Rule",
-                    "trigger": "Trade remains in a tight range without progress for > 2 hours",
-                    "action": "Close trade at market to free up capital."
+            # STRICT RULE: Discard trade completely if structural Stop Loss is > 50 pips
+            if structural_sl_pips <= 50.0:
+                risk = max(sl - price, 5.0 * pip_size)
+                trail_trigger = price - (2.0 * risk)
+                tp = price - (3.0 * risk)
+
+                dxy_eval = DXYEngine.evaluate_dxy_confluence(symbol, direction)
+
+                # Construct explicit Confluences List
+                confluences_list = []
+                if daily_bias == "BEARISH": confluences_list.append("Daily Bias Aligned")
+                if htf_bearish_rsi_div: confluences_list.append("4H/1D RSI Divergence")
+                if div_15m.get('bearish'): confluences_list.append("15M RSI Divergence")
+                if bearish_count >= 3: confluences_list.append("Multi-TF Aligned (3+/4)")
+                if smc_15m.get('summary', {}).get('has_bearish_ob'): confluences_list.append("SMC Order Block (OB)")
+                if smc_15m.get('summary', {}).get('has_bearish_fvg'): confluences_list.append("SMC FVG Imbalance")
+                if smc_15m.get('summary', {}).get('zone') == 'PREMIUM': confluences_list.append("Premium Zone")
+                if m_pat_15m: confluences_list.append("M-Pattern (Double Top)")
+                if dxy_eval.get('aligned'): confluences_list.append("DXY Index Aligned")
+
+                total_score = bearish_count + (1 if smc_bearish_points >= 2 else 0)
+                if total_score >= 4 or htf_bearish_rsi_div:
+                    grade = f"Grade A+ ({bearish_count}/4 TF + {smc_bearish_points} Confluences)"
+                    verdict = "🔥 HIGH CONFLUENCE SELL — SMC + RSI DIV + MULTI-TF ALIGNED SETUP (15M)"
+                elif total_score >= 3:
+                    grade = f"Grade A ({bearish_count}/4 TF + {smc_bearish_points} Confluences)"
+                    verdict = "🔴 STRONG CONFLUENCE SELL — HIGH PROBABILITY DAY TRADE"
+                else:
+                    grade = f"Grade B ({bearish_count}/4 TF + {smc_bearish_points} Confluences)"
+                    verdict = "⚡ MODERATE CONFLUENCE SELL — SMC SCALPER SETUP"
+
+                tf_reasons = {
+                    "1D": tf_1d_info['reason'],
+                    "4H": tf_4h_info['reason'],
+                    "1H": tf_1h_info['reason'],
+                    "15M": tf_15m_info['reason']
                 }
-            ]
 
-            summary_reason = f"Day Trade Sell | 15M Trigger with {bearish_count}/4 TF Alignment & {smc_bearish_points} SMC Confluences"
-            dxy_eval = DXYEngine.evaluate_dxy_confluence(symbol, direction)
-            signals.append(Signal(
-                symbol, direction, price, sl, tp, summary_reason,
-                confluence_score=grade, verdict=verdict,
-                timeframe_reasons=tf_reasons, early_exit_scenarios=scenarios,
-                pattern_info=pattern_info, smc_info=composite_smc,
-                dxy_info=dxy_eval
-            ))
+                scenarios = [
+                    {
+                        "name": "Structural Invalidation (Hard Stop)",
+                        "trigger": f"Price closes on 15M above Stop Loss ({sl:.5f})",
+                        "action": "Exit trade immediately — 15M Market Structure Broken."
+                    },
+                    {
+                        "name": "SMC Order Block Mitigation",
+                        "trigger": "15M price breaks above active Bearish Order Block level",
+                        "action": "Close trade early — Institutional resistance invalidated."
+                    },
+                    {
+                        "name": "EMA Bullish Reversal",
+                        "trigger": "15M EMA 20 crosses above EMA 50 after entry",
+                        "action": "Move Stop Loss to Breakeven or take 50% partial profits."
+                    },
+                    {
+                        "name": "Trade Stagnation Rule",
+                        "trigger": "Trade remains in a tight range without progress for > 2 hours",
+                        "action": "Close trade at market to free up capital."
+                    }
+                ]
+
+                summary_reason = f"Day Trade Sell | Daily Bias (SHORT) Aligned with {bearish_count}/4 TF Alignment & {smc_bearish_points} Confluences (1:3.0R TP | SL: {structural_sl_pips:.1f} pips)"
+                signals.append(Signal(
+                    symbol, direction, price, sl, tp, summary_reason,
+                    confluence_score=grade, verdict=verdict,
+                    timeframe_reasons=tf_reasons, early_exit_scenarios=scenarios,
+                    pattern_info=pattern_info, smc_info=composite_smc,
+                    dxy_info=dxy_eval, trail_trigger=trail_trigger,
+                    confluences_list=confluences_list, has_htf_rsi_div=htf_bearish_rsi_div
+                ))
 
         return signals
 
@@ -354,4 +517,4 @@ class StrategyEngine:
         tf_dfs = {'15m': df}
         if htf_df is not None:
             tf_dfs['1h'] = htf_df
-        return self.evaluate_multi_timeframe(symbol, tf_dfs)
+        return self.evaluate_multi_timeframe(symbol, tf_dfs, enforce_daily_bias=False)

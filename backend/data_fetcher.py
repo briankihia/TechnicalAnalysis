@@ -15,7 +15,11 @@ class DataFetcher:
             ticker = yf.Ticker(symbol)
             df = ticker.history(period=period, interval=interval)
             
-            if df.empty:
+            if (df is None or df.empty) and period != "1mo":
+                print(f"[WARN] No data returned for {symbol} ({interval}, period={period}). Retrying fallback period='1mo'...")
+                df = ticker.history(period="1mo", interval=interval)
+
+            if df is None or df.empty:
                 print(f"[WARN] No data returned for {symbol} ({interval})")
                 return None
             

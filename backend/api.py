@@ -186,6 +186,10 @@ def execute_market_scan() -> List[dict]:
                 signal.chart_path = pair_chart_url
                 Notifier.notify(signal, image_path=signal.chart_path)
 
+                pip_size = getattr(signal, 'pip_size', 0.01 if "JPY" in symbol.upper() else (0.1 if ("GC=F" in symbol.upper() or "XAU" in symbol.upper() or "GOLD" in symbol.upper()) else 0.0001))
+                sl_pips = getattr(signal, 'stop_loss_pips', round(abs(signal.price - signal.stop_loss) / pip_size, 1))
+                tp_pips = round(abs(signal.take_profit - signal.price) / pip_size, 1)
+
                 risk = abs(signal.price - signal.stop_loss)
                 reward = abs(signal.take_profit - signal.price)
                 rr_ratio = round(reward / (risk + 1e-10), 2)
@@ -197,6 +201,8 @@ def execute_market_scan() -> List[dict]:
                     "price": round(signal.price, 5),
                     "stop_loss": round(signal.stop_loss, 5),
                     "take_profit": round(signal.take_profit, 5),
+                    "stop_loss_pips": sl_pips,
+                    "take_profit_pips": tp_pips,
                     "risk_reward": f"1:{rr_ratio}",
                     "confluence_score": getattr(signal, 'confluence_score', '4/4 (Grade A+)'),
                     "verdict": getattr(signal, 'verdict', 'HIGH CONFLUENCE DAY TRADE'),
@@ -208,6 +214,8 @@ def execute_market_scan() -> List[dict]:
                     "chart_url": pair_chart_url,
                     "smc_info": getattr(signal, 'smc_info', {}),
                     "dxy_info": getattr(signal, 'dxy_info', {}),
+                    "confluences_list": getattr(signal, 'confluences_list', []),
+                    "has_htf_rsi_div": getattr(signal, 'has_htf_rsi_div', False),
                     "timestamp": datetime.now().isoformat()
                 }
                 new_signals.append(sanitize_for_json(sig_dict))
@@ -286,8 +294,24 @@ def get_watchlist_quotes():
     return list(STATE["watchlist_cache"].values())
 
 @app.get("/api/signals", response_model=List[SignalModel], tags=["Trading Signals"])
-def get_active_signals():
-    return STATE["signals"]
+def get_active_signals(asian_filter: bool = Query(False)):
+    signals = STATE["signals"]
+    if not asian_filter:
+        return signals
+    
+    filtered_signals = []
+    for sig in signals:
+        ts_str = sig.get('timestamp', '')
+        try:
+            hr = int(ts_str.split("T")[1].split(":")[0]) if "T" in ts_str else int(ts_str.split(" ")[1].split(":")[0])
+        except Exception:
+            hr = datetime.utcnow().hour
+
+        if 0 <= hr < 7 or hr >= 17:
+            continue  # Filter out Asian session / Off-Peak Dead Zone signals
+        filtered_signals.append(sig)
+        
+    return filtered_signals
 
 @app.get("/api/chart-diagrams", tags=["Diagram Charts"])
 def get_all_chart_diagrams():
@@ -357,7 +381,7 @@ async def trigger_market_scan():
 @app.get("/api/news", tags=["News Filter"])
 def get_news_calendar(symbol: str = Query("EURUSD")):
     news_filter = NewsFilter()
-    return news_filter.is_news_blackout(symbol)
+    return news_filter.get_news_and_events(symbol)
 
 @app.get("/api/session", tags=["Session & Kill Zones"])
 def get_current_session():
@@ -383,13 +407,17 @@ def run_strategy_backtest(
     capital: float = Query(10000.0),
     period: str = Query("1mo"),
     dxy_filter: bool = Query(False),
+    asian_filter: bool = Query(False),
+    news_filter: bool = Query(False),
+    trailing_filter: bool = Query(False),
+    daily_bias_filter: bool = Query(True),
     force_refresh: bool = Query(False)
 ):
     clean = symbol.upper().replace("=X", "").replace("=F", "")
     
     # 1. Fast Path: Check SQLite Cache
     if not force_refresh:
-        cached = Database.get_backtest(clean, period, capital, dxy_filter=dxy_filter)
+        cached = Database.get_backtest(clean, period, capital, dxy_filter=dxy_filter, asian_filter=asian_filter, news_filter=news_filter, trailing_filter=trailing_filter, daily_bias_filter=daily_bias_filter)
         if cached:
             return sanitize_for_json(cached)
 
@@ -398,38 +426,68 @@ def run_strategy_backtest(
     target_symbol = symbol if ("=" in symbol or "^" in symbol) else f"{clean}=X"
     tf_dfs = fetcher.fetch_all_timeframes(target_symbol, period=period)
     engine = BacktestEngine(initial_capital=capital)
-    res = engine.run_backtest(clean, tf_dfs, dxy_filter=dxy_filter)
+    res = engine.run_backtest(clean, tf_dfs, dxy_filter=dxy_filter, asian_filter=asian_filter, news_filter=news_filter, trailing_filter=trailing_filter, daily_bias_filter=daily_bias_filter)
+    if isinstance(res, dict) and "error" in res:
+        res = {
+            "symbol": clean,
+            "initial_capital": capital,
+            "final_capital": capital,
+            "net_pnl_usd": 0.0,
+            "pnl_percent": 0.0,
+            "total_trades": 0,
+            "wins": 0,
+            "losses": 0,
+            "win_rate_percent": 0.0,
+            "profit_factor": 0.0,
+            "max_drawdown_percent": 0.0,
+            "trades": [],
+            "error": res["error"]
+        }
     
     # 3. Save Result to SQLite DB
-    Database.save_backtest(clean, period, capital, res, dxy_filter=dxy_filter)
+    Database.save_backtest(clean, period, capital, res, dxy_filter=dxy_filter, asian_filter=asian_filter, news_filter=news_filter, trailing_filter=trailing_filter, daily_bias_filter=daily_bias_filter)
     return sanitize_for_json(res)
 
 @app.get("/api/knowledge-graph", tags=["AI Trade Knowledge Graph"])
 def get_trade_knowledge_graph(
     symbol: str = Query("EURUSD=X"), 
     period: str = Query("1mo"),
+    mode: str = Query("latest"),
     force_refresh: bool = Query(False)
 ):
-    """Returns visual Trade Knowledge Graph network & AI diagnostics from SQLite cache or fresh computation."""
+    """
+    Returns visual Trade Knowledge Graph network & AI diagnostics.
+    mode='latest' calculates knowledge graph on the RECENT 1-WEEK live dataset for maximum clarity & current win/loss routes.
+    mode='history' calculates knowledge graph on the FULL 1-MONTH historical dataset.
+    """
     clean = symbol.upper().replace("=X", "").replace("=F", "")
-    
+    target_period = "1wk" if mode == "latest" else period
+
     # 1. Fast Path: Check SQLite Cache
     if not force_refresh:
-        cached = Database.get_knowledge_graph(clean, period)
+        cached = Database.get_knowledge_graph(clean, f"{target_period}_{mode}")
         if cached:
             return sanitize_for_json(cached)
 
-    # 2. Compute Fresh Knowledge Graph
+    # 2. Compute Fresh Knowledge Graph for the specified period window
     fetcher = DataFetcher()
     target_symbol = symbol if ("=" in symbol or "^" in symbol) else f"{clean}=X"
-    tf_dfs = fetcher.fetch_all_timeframes(target_symbol, period=period)
+    tf_dfs = fetcher.fetch_all_timeframes(target_symbol, period=target_period)
     engine = BacktestEngine(initial_capital=10000.0)
-    res = engine.run_backtest(clean, tf_dfs)
-    trades = res.get('trades', []) if isinstance(res, dict) else []
-    kg_data = TradeKnowledgeGraph.analyze_backtest_trades(clean, trades)
+    
+    # Run Baseline & Filtered backtests on specified timeframe window
+    res_off = engine.run_backtest(clean, tf_dfs, dxy_filter=False)
+    trades_off = res_off.get('trades', []) if isinstance(res_off, dict) else []
+    
+    res_on = engine.run_backtest(clean, tf_dfs, dxy_filter=True)
+    trades_on = res_on.get('trades', []) if isinstance(res_on, dict) else []
+    
+    all_trades = trades_off + trades_on
+    kg_data = TradeKnowledgeGraph.analyze_backtest_trades(clean, all_trades)
+    kg_data["mode"] = mode
     
     # 3. Save Knowledge Graph to SQLite DB
-    Database.save_knowledge_graph(clean, period, kg_data)
+    Database.save_knowledge_graph(clean, f"{target_period}_{mode}", kg_data)
     return sanitize_for_json(kg_data)
 
 class LogTradeModel(BaseModel):
@@ -476,6 +534,12 @@ def get_strategy_versions(symbol: str = Query("EURUSD")):
     clean = symbol.upper().replace("=X", "").replace("=F", "")
     versions = Database.get_strategy_versions(clean)
     return sanitize_for_json(versions)
+
+@app.post("/api/database/clear", tags=["Database Management"])
+def clear_database_cache():
+    """Purges all cached backtests, Knowledge Graphs, and historical tables from SQLite DB."""
+    Database.clear_all_cache()
+    return {"status": "success", "message": "All SQLite database backtest & knowledge graph caches purged cleanly."}
 
 @app.post("/api/strategy-versions", tags=["Strategy Version Evolution"])
 def save_strategy_version(payload: SaveVersionModel):

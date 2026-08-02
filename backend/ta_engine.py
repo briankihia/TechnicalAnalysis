@@ -1,5 +1,9 @@
 import pandas as pd
 import numpy as np
+import warnings
+
+warnings.filterwarnings('ignore')
+pd.options.mode.chained_assignment = None
 
 class TechnicalAnalysisEngine:
     """Core calculation engine for technical analysis indicators, swing pivots, and chart patterns."""
@@ -172,29 +176,47 @@ class TechnicalAnalysisEngine:
 
     @staticmethod
     def detect_rsi_divergence(df: pd.DataFrame, pivots: list[dict]) -> dict:
-        """Detects Bullish or Bearish RSI Divergence between price swing pivots and RSI values."""
+        """Detects Regular and Hidden RSI Divergence across price swing pivots and RSI values."""
         if 'RSI' not in df.columns or len(pivots) < 4:
             return {"bullish": False, "bearish": False}
 
-        low_pivots = [p for p in pivots if p['type'] == 'LOW'][-2:]
-        high_pivots = [p for p in pivots if p['type'] == 'HIGH'][-2:]
+        low_pivots = [p for p in pivots if p['type'] == 'LOW'][-4:]
+        high_pivots = [p for p in pivots if p['type'] == 'HIGH'][-4:]
 
         bullish_div = False
         bearish_div = False
 
-        if len(low_pivots) == 2:
-            p1, p2 = low_pivots[0], low_pivots[1]
-            rsi1 = df['RSI'].iloc[p1['idx']]
-            rsi2 = df['RSI'].iloc[p2['idx']]
-            if p2['price'] < p1['price'] and rsi2 > rsi1:
-                bullish_div = True
+        # Evaluate Low Pivots for Bullish Divergence (Regular & Hidden)
+        if len(low_pivots) >= 2:
+            for i in range(len(low_pivots) - 1):
+                p1, p2 = low_pivots[i], low_pivots[-1]
+                rsi1 = df['RSI'].iloc[p1['idx']]
+                rsi2 = df['RSI'].iloc[p2['idx']]
+                if not pd.isna(rsi1) and not pd.isna(rsi2):
+                    # Regular Bullish Div: Lower Low in Price, Higher Low in RSI
+                    if p2['price'] < p1['price'] and rsi2 > rsi1:
+                        bullish_div = True
+                        break
+                    # Hidden Bullish Div: Higher Low in Price, Lower Low in RSI
+                    elif p2['price'] > p1['price'] and rsi2 < rsi1:
+                        bullish_div = True
+                        break
 
-        if len(high_pivots) == 2:
-            p1, p2 = high_pivots[0], high_pivots[1]
-            rsi1 = df['RSI'].iloc[p1['idx']]
-            rsi2 = df['RSI'].iloc[p2['idx']]
-            if p2['price'] > p1['price'] and rsi2 < rsi1:
-                bearish_div = True
+        # Evaluate High Pivots for Bearish Divergence (Regular & Hidden)
+        if len(high_pivots) >= 2:
+            for i in range(len(high_pivots) - 1):
+                p1, p2 = high_pivots[i], high_pivots[-1]
+                rsi1 = df['RSI'].iloc[p1['idx']]
+                rsi2 = df['RSI'].iloc[p2['idx']]
+                if not pd.isna(rsi1) and not pd.isna(rsi2):
+                    # Regular Bearish Div: Higher High in Price, Lower High in RSI
+                    if p2['price'] > p1['price'] and rsi2 < rsi1:
+                        bearish_div = True
+                        break
+                    # Hidden Bearish Div: Lower High in Price, Higher High in RSI
+                    elif p2['price'] < p1['price'] and rsi2 > rsi1:
+                        bearish_div = True
+                        break
 
         return {"bullish": bullish_div, "bearish": bearish_div}
 

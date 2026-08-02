@@ -28,8 +28,15 @@ class PositionSizeCalculator:
         # Monetary risk ($) based on account balance %
         risk_amount = account_balance * (risk_percent / 100.0)
 
-        # Pip distance calculation
-        pip_size = 0.01 if "JPY" in symbol.upper() else 0.0001
+        # Pip distance calculation across asset classes
+        sym_upper = symbol.upper()
+        if "JPY" in sym_upper:
+            pip_size = 0.01
+        elif "GC=F" in sym_upper or "XAU" in sym_upper or "GOLD" in sym_upper:
+            pip_size = 0.1
+        else:
+            pip_size = 0.0001
+
         stop_loss_pips = abs(entry_price - stop_loss) / pip_size
         take_profit_pips = abs(take_profit - entry_price) / pip_size
 

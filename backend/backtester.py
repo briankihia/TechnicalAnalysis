@@ -25,7 +25,8 @@ class BacktestEngine:
         asian_filter: bool = False,
         news_filter: bool = False,
         trailing_filter: bool = False,
-        daily_bias_filter: bool = True
+        daily_bias_filter: bool = True,
+        liquidity_filter: bool = False
     ) -> Dict:
         """Runs backtest simulation across all timeframes for a symbol."""
         df_15m = tf_dfs.get('15m')
@@ -113,6 +114,14 @@ class BacktestEngine:
                     dxy_info = getattr(sig, 'dxy_info', {})
                     if not dxy_info.get('aligned', False) or dxy_info.get('smt_divergence', False):
                         continue  # Skip trade if DXY is not strictly aligned
+
+                # Strict Liquidity Sweep Filter
+                if liquidity_filter:
+                    smc_info = getattr(sig, 'smc_info', {})
+                    if sig.direction == "BUY" and not smc_info.get('has_ssl_sweep', False):
+                        continue  # Require SSL sweep for BUY trades
+                    elif sig.direction == "SELL" and not smc_info.get('has_bsl_sweep', False):
+                        continue  # Require BSL sweep for SELL trades
                 entry_price = sig.price
                 sl_price = sig.stop_loss
                 direction = sig.direction

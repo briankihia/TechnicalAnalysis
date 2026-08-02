@@ -79,6 +79,15 @@ class ChartPlotter:
             if eq and eq > 0:
                 ax.axhline(y=eq, color='#ffd54f', linestyle='-.', linewidth=0.9, alpha=0.6, label=f"50% Eq ({prem_disc.get('zone', '')})")
 
+            # 5. Plot Liquidity Pools (BSL / SSL)
+            pools = smc.get('pools', {})
+            bsl_list = pools.get('bsl', [])
+            ssl_list = pools.get('ssl', [])
+            for bsl in bsl_list[:2]:
+                ax.axhline(y=bsl['price'], color='#00e5ff', linestyle='--', linewidth=1.1, alpha=0.85, label=f"BSL Pool ({bsl['price']:.5f})")
+            for ssl in ssl_list[:2]:
+                ax.axhline(y=ssl['price'], color='#e040fb', linestyle='--', linewidth=1.1, alpha=0.85, label=f"SSL Pool ({ssl['price']:.5f})")
+
         except Exception as smc_err:
             print(f"[WARN] SMC Overlay error on {tf_key}: {smc_err}")
 

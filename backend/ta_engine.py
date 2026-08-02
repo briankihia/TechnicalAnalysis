@@ -568,21 +568,121 @@ class TechnicalAnalysisEngine:
 
         structure = cls.detect_bos_choch(df, pivots)
         liquidity = cls.detect_liquidity_sweeps(df, pivots)
+        pools = cls.detect_liquidity_pools(df, pivots)
         prem_disc = cls.calculate_premium_discount(df, pivots)
+
+        recent_swp = liquidity.get('recent_sweep')
+        has_ssl_sweep = bool(recent_swp and recent_swp.get('type') == 'SELL_SIDE_LIQUIDITY_SWEEP')
+        has_bsl_sweep = bool(recent_swp and recent_swp.get('type') == 'BUY_SIDE_LIQUIDITY_SWEEP')
 
         return {
             "active_fvgs": active_fvgs,
             "active_obs": active_obs,
             "structure": structure,
             "liquidity": liquidity,
+            "pools": pools,
             "premium_discount": prem_disc,
             "summary": {
                 "has_bullish_ob": any(o['type'] == 'BULLISH_OB' for o in active_obs),
                 "has_bearish_ob": any(o['type'] == 'BEARISH_OB' for o in active_obs),
                 "has_bullish_fvg": any(f['type'] == 'BULLISH_FVG' for f in active_fvgs),
                 "has_bearish_fvg": any(f['type'] == 'BEARISH_FVG' for f in active_fvgs),
+                "has_ssl_sweep": has_ssl_sweep,
+                "has_bsl_sweep": has_bsl_sweep,
                 "zone": prem_disc.get('zone', 'NEUTRAL'),
                 "last_structure_event": structure.get('last_event', {}).get('type') if structure.get('last_event') else None
             }
+        }
+
+    @staticmethod
+    def detect_liquidity_pools(df: pd.DataFrame, pivots: list[dict]) -> dict:
+        """
+        Identifies Buy-Side Liquidity (BSL) and Sell-Side Liquidity (SSL) pools.
+        BSL: Equal Highs (EQH), Swing Highs, Session Highs.
+        SSL: Equal Lows (EQL), Swing Lows, Session Lows.
+        """
+        bsl_pools = []
+        ssl_pools = []
+
+        if len(df) < 10 or not pivots:
+            return {"bsl": bsl_pools, "ssl": ssl_pools, "eqh": [], "eql": []}
+
+        high_pivs = [p for p in pivots if p['type'] == 'HIGH']
+        low_pivs = [p for p in pivots if p['type'] == 'LOW']
+
+        curr_price = float(df['Close'].iloc[-1])
+        pip_unit = 0.01 if curr_price > 50 else 0.0001
+
+        # Detect Equal Highs (EQH) -> Buy-Side Liquidity (BSL)
+        eqh_clusters = []
+        for i in range(len(high_pivs)):
+            for j in range(i + 1, len(high_pivs)):
+                p1 = high_pivs[i]['price']
+                p2 = high_pivs[j]['price']
+                diff = abs(p1 - p2)
+                if diff <= (5.0 * pip_unit):
+                    eqh_level = max(p1, p2)
+                    eqh_clusters.append({
+                        "type": "EQH",
+                        "price": eqh_level,
+                        "pivots": [high_pivs[i], high_pivs[j]],
+                        "desc": f"Equal Highs (BSL Pool) at {eqh_level:.5f}"
+                    })
+
+        # Detect Equal Lows (EQL) -> Sell-Side Liquidity (SSL)
+        eql_clusters = []
+        for i in range(len(low_pivs)):
+            for j in range(i + 1, len(low_pivs)):
+                p1 = low_pivs[i]['price']
+                p2 = low_pivs[j]['price']
+                diff = abs(p1 - p2)
+                if diff <= (5.0 * pip_unit):
+                    eql_level = min(p1, p2)
+                    eql_clusters.append({
+                        "type": "EQL",
+                        "price": eql_level,
+                        "pivots": [low_pivs[i], low_pivs[j]],
+                        "desc": f"Equal Lows (SSL Pool) at {eql_level:.5f}"
+                    })
+
+        # BSL: High Pivots & Equal Highs above current price
+        for hp in high_pivs[-3:]:
+            if hp['price'] > curr_price:
+                bsl_pools.append({
+                    "type": "SWING_HIGH_BSL",
+                    "price": hp['price'],
+                    "desc": f"Buy-Side Liquidity at {hp['price']:.5f}"
+                })
+        for eqh in eqh_clusters:
+            if eqh['price'] > curr_price:
+                bsl_pools.append({
+                    "type": "EQH_BSL",
+                    "price": eqh['price'],
+                    "desc": eqh['desc']
+                })
+
+        # SSL: Low Pivots & Equal Lows below current price
+        for lp in low_pivs[-3:]:
+            if lp['price'] < curr_price:
+                ssl_pools.append({
+                    "type": "SWING_LOW_SSL",
+                    "price": lp['price'],
+                    "desc": f"Sell-Side Liquidity at {lp['price']:.5f}"
+                })
+        for eql in eql_clusters:
+            if eql['price'] < curr_price:
+                ssl_pools.append({
+                    "type": "EQL_SSL",
+                    "price": eql['price'],
+                    "desc": eql['desc']
+                })
+
+        return {
+            "bsl": bsl_pools,
+            "ssl": ssl_pools,
+            "eqh": eqh_clusters,
+            "eql": eql_clusters,
+            "has_bsl_above": len(bsl_pools) > 0,
+            "has_ssl_below": len(ssl_pools) > 0
         }
 

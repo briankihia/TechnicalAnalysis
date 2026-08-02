@@ -136,7 +136,7 @@ class TradeKnowledgeGraph:
                 "pnl": round(day_stats[d]["pnl"], 2)
             })
 
-        # 4. Strict 1-to-1 Root Cause Tagging (Guarantees sum(failure_causes) == loss_count)
+        # 4. Strict 1-to-1 Root Cause Tagging
         hour_stats = {h: {"wins": 0, "losses": 0, "total": 0} for h in range(24)}
         session_stats = {
             "London (07:00-12:00)": {"wins": 0, "losses": 0, "pnl": 0.0},
@@ -210,7 +210,7 @@ class TradeKnowledgeGraph:
                 else:
                     dxy_unaligned_stats["losses"] += 1
 
-            # Strict 1-to-1 Primary Failure Cause Assignment per Loss
+            # Primary Failure Cause Assignment per Loss
             if not is_win:
                 if sess == "Asian (00:00-07:00)":
                     failure_causes["Asian Low-Volume Trap"] += 1
@@ -225,74 +225,78 @@ class TradeKnowledgeGraph:
         dxy_unalg_wr = round((dxy_unaligned_stats["wins"] / dxy_unaligned_stats["total"] * 100), 1) if dxy_unaligned_stats["total"] > 0 else 0.0
         dxy_off_wr = round((dxy_off_stats["wins"] / dxy_off_stats["total"] * 100), 1) if dxy_off_stats["total"] > 0 else 0.0
 
-        # 5. Build Visual Graph Nodes
+        # 5. Build 5-Stage Visual Graph Nodes
         nodes = [
-            {"id": "hub", "label": f"SMC Strategy Hub ({symbol})", "type": "hub", "color": "#3b82f6", "size": 36},
+            {"id": "hub", "label": f"SMC Strategy Hub ({symbol})", "type": "hub", "column": 1, "color": "#3b82f6", "size": 36},
             
             {
                 "id": "dxy_aligned",
-                "label": f"⚡ DXY Filter ON: Aligned ({dxy_aligned_stats['total']} Trades | {dxy_alg_wr}% WR)",
-                "type": "dxy_path",
+                "label": f"⚡ DXY Aligned ({dxy_aligned_stats['total']} Trades | {dxy_alg_wr}% WR)",
+                "type": "filter",
+                "column": 2,
                 "color": "#06b6d4",
-                "size": 26,
+                "size": 24,
                 "win_rate": dxy_alg_wr,
                 "total": dxy_aligned_stats["total"],
                 "pnl": round(dxy_aligned_stats["pnl"], 2)
             },
             {
                 "id": "dxy_off",
-                "label": f"🌐 DXY Filter OFF: Baseline ({dxy_off_stats['total']} Trades | {dxy_off_wr}% WR)",
-                "type": "dxy_path",
+                "label": f"🌐 DXY Baseline ({dxy_off_stats['total']} Trades | {dxy_off_wr}% WR)",
+                "type": "filter",
+                "column": 2,
                 "color": "#8b5cf6",
-                "size": 26,
+                "size": 24,
                 "win_rate": dxy_off_wr,
                 "total": dxy_off_stats["total"],
                 "pnl": round(dxy_off_stats["pnl"], 2)
             },
-            {
-                "id": "dxy_unaligned",
-                "label": f"⚠️ DXY Filter ON: Unaligned ({dxy_unaligned_stats['total']} Trades | {dxy_unalg_wr}% WR)",
-                "type": "dxy_path",
-                "color": "#e11d48",
-                "size": 26,
-                "win_rate": dxy_unalg_wr,
-                "total": dxy_unaligned_stats["total"],
-                "pnl": round(dxy_unaligned_stats["pnl"], 2)
-            },
 
-            {"id": "win_node", "label": f"WIN ({win_count} Trades)", "type": "outcome", "color": "#10b981", "size": 30},
-            {"id": "loss_node", "label": f"LOSS ({loss_count} Losses = 100% Tagged)", "type": "outcome", "color": "#ef4444", "size": 30},
+            {"id": "win_node", "label": f"WIN ({win_count} Trades)", "type": "outcome", "column": 4, "color": "#10b981", "size": 32},
+            {"id": "loss_node", "label": f"LOSS ({loss_count} Trades)", "type": "outcome", "column": 4, "color": "#ef4444", "size": 32},
         ]
 
-        # Session Nodes
+        # Session Execution Nodes (Stage 3)
         for sess_name, stats in session_stats.items():
             tot = stats["wins"] + stats["losses"]
-            wr = round((stats["wins"] / tot * 100), 1) if tot > 0 else 0.0
-            nodes.append({
-                "id": f"sess_{sess_name[:3].lower()}",
-                "label": f"{sess_name.split(' ')[0]} ({wr}% WR)",
-                "type": "session",
-                "color": "#8b5cf6" if wr >= 50 else "#64748b",
-                "size": 22,
-                "win_rate": wr,
-                "total": tot
-            })
+            if tot > 0:
+                wr = round((stats["wins"] / tot * 100), 1)
+                nodes.append({
+                    "id": f"sess_{sess_name[:3].lower()}",
+                    "label": f"🕐 {sess_name.split(' ')[0]} ({tot} T | {wr}% WR)",
+                    "type": "session",
+                    "column": 3,
+                    "color": "#8b5cf6" if wr >= 50 else "#64748b",
+                    "size": 22,
+                    "win_rate": wr,
+                    "total": tot
+                })
 
-        # Failure Root Cause Nodes
+        # Failure Root Cause Nodes (Stage 5)
+        cause_keys = {
+            "Asian Low-Volume Trap": "cause_asia",
+            "Off-Peak Market Stagnation": "cause_offpeak",
+            "DXY Counter-Trend Squeeze": "cause_dxy",
+            "Stop Loss Liquidity Squeeze": "cause_stop"
+        }
+
         for cause_name, count in failure_causes.items():
             if count > 0:
+                c_id = cause_keys.get(cause_name, f"cause_{cause_name[:4].lower()}")
                 nodes.append({
-                    "id": f"cause_{cause_name[:4].lower()}",
-                    "label": f"Cause: {cause_name} ({count})",
+                    "id": c_id,
+                    "label": f"Tag: {cause_name} ({count})",
                     "type": "failure_cause",
+                    "column": 5,
                     "color": "#f43f5e",
-                    "size": 18,
+                    "size": 20,
                     "count": count
                 })
 
-        # 6. Build Weighted Edges
+        # 6. Build 5-Stage Weighted Edges
         edges = []
 
+        # Connect Hub (Stage 1) -> Confluences (Stage 2)
         if dxy_aligned_stats["total"] > 0:
             edges.append({
                 "source": "hub",
@@ -301,23 +305,6 @@ class TradeKnowledgeGraph:
                 "weight": max(2, dxy_aligned_stats["total"] // 2),
                 "color": "#06b6d4"
             })
-            if dxy_aligned_stats["wins"] > 0:
-                edges.append({
-                    "source": "dxy_aligned",
-                    "target": "win_node",
-                    "label": f"{dxy_aligned_stats['wins']} WIN ({dxy_alg_wr}%)",
-                    "weight": max(2, dxy_aligned_stats["wins"]),
-                    "color": "#10b981"
-                })
-            if dxy_aligned_stats["losses"] > 0:
-                edges.append({
-                    "source": "dxy_aligned",
-                    "target": "loss_node",
-                    "label": f"{dxy_aligned_stats['losses']} LOSS",
-                    "weight": max(1, dxy_aligned_stats["losses"]),
-                    "color": "#f43f5e"
-                })
-
         if dxy_off_stats["total"] > 0:
             edges.append({
                 "source": "hub",
@@ -326,56 +313,50 @@ class TradeKnowledgeGraph:
                 "weight": max(2, dxy_off_stats["total"] // 3),
                 "color": "#8b5cf6"
             })
-            if dxy_off_stats["wins"] > 0:
+
+        # Connect Confluences (Stage 2) -> Sessions (Stage 3) -> Outcomes (Stage 4)
+        for sess_name, stats in session_stats.items():
+            tot = stats["wins"] + stats["losses"]
+            if tot > 0:
+                sess_id = f"sess_{sess_name[:3].lower()}"
+                wr = round((stats["wins"] / tot * 100), 1)
+                
+                # Connect from Confluence node into Session node
+                source_node = "dxy_aligned" if dxy_aligned_stats["total"] > 0 else "hub"
                 edges.append({
-                    "source": "dxy_off",
-                    "target": "win_node",
-                    "label": f"{dxy_off_stats['wins']} WIN ({dxy_off_wr}%)",
-                    "weight": max(2, dxy_off_stats["wins"]),
-                    "color": "#10b981"
-                })
-            if dxy_off_stats["losses"] > 0:
-                edges.append({
-                    "source": "dxy_off",
-                    "target": "loss_node",
-                    "label": f"{dxy_off_stats['losses']} LOSS",
-                    "weight": max(2, dxy_off_stats["losses"]),
-                    "color": "#ef4444"
+                    "source": source_node,
+                    "target": sess_id,
+                    "label": f"{tot} Executed",
+                    "weight": max(2, tot // 2),
+                    "color": "#8b5cf6"
                 })
 
-        if dxy_unaligned_stats["total"] > 0:
-            edges.append({
-                "source": "hub",
-                "target": "dxy_unaligned",
-                "label": f"{dxy_unaligned_stats['total']} Trades",
-                "weight": max(1, dxy_unaligned_stats["total"] // 2),
-                "color": "#e11d48"
-            })
-            if dxy_unaligned_stats["wins"] > 0:
-                edges.append({
-                    "source": "dxy_unaligned",
-                    "target": "win_node",
-                    "label": f"{dxy_unaligned_stats['wins']} WIN ({dxy_unalg_wr}%)",
-                    "weight": max(1, dxy_unaligned_stats["wins"]),
-                    "color": "#10b981"
-                })
-            if dxy_unaligned_stats["losses"] > 0:
-                edges.append({
-                    "source": "dxy_unaligned",
-                    "target": "loss_node",
-                    "label": f"{dxy_unaligned_stats['losses']} LOSS",
-                    "weight": max(2, dxy_unaligned_stats["losses"]),
-                    "color": "#ef4444"
-                })
+                # Connect from Session node into WIN / LOSS Outcomes
+                if stats["wins"] > 0:
+                    edges.append({
+                        "source": sess_id,
+                        "target": "win_node",
+                        "label": f"{stats['wins']} WIN",
+                        "weight": max(2, stats["wins"]),
+                        "color": "#10b981"
+                    })
+                if stats["losses"] > 0:
+                    edges.append({
+                        "source": sess_id,
+                        "target": "loss_node",
+                        "label": f"{stats['losses']} LOSS",
+                        "weight": max(1, stats["losses"]),
+                        "color": "#f43f5e"
+                    })
 
-        # Connect Failure Cause Nodes to Loss Node
+        # Connect Loss Node (Stage 4) -> Failure Causes (Stage 5)
         for cause_name, count in failure_causes.items():
             if count > 0:
-                cause_id = f"cause_{cause_name[:4].lower()}"
+                c_id = cause_keys.get(cause_name, f"cause_{cause_name[:4].lower()}")
                 edges.append({
                     "source": "loss_node",
-                    "target": cause_id,
-                    "label": f"{count} Loss Tags",
+                    "target": c_id,
+                    "label": f"{count} Losses",
                     "weight": count,
                     "color": "#f43f5e"
                 })
@@ -410,9 +391,9 @@ class TradeKnowledgeGraph:
             },
             {
                 "rule_id": 2,
-                "title": f"Widen Stop Loss Buffers vs Liquidity Squeezes ({symbol})",
+                "title": f"Enforce Liquidity Sweep & Stop Loss Buffers ({symbol})",
                 "impact": f"Reduces {stop_squeeze_count} 'Stop Loss Liquidity Squeeze' premature stopouts.",
-                "recommendation": "Add 1.5x ATR buffer below SMC Swing Lows / Highs to give orders breathing room beyond key liquidity pools."
+                "recommendation": "Require Sell-Side Liquidity (SSL) or Buy-Side Liquidity (BSL) sweeps prior to entry with 1.5x ATR buffers."
             },
             {
                 "rule_id": 3,
@@ -470,79 +451,155 @@ class TradeKnowledgeGraph:
         sl_pips = signal_dict.get('stop_loss_pips', 0.0)
         tp_pips = signal_dict.get('take_profit_pips', 0.0)
 
-        # Build 5-6 Clean Nodes
+        # Real Live Scan Trade Risk / Reward metrics
+        price = signal_dict.get('price', 0.0)
+        sl = signal_dict.get('stop_loss', 0.0)
+        tp = signal_dict.get('take_profit', 0.0)
+
+        pip_risk = abs(price - sl)
+        pip_reward = abs(tp - price)
+        rrr_ratio = round(pip_reward / pip_risk, 2) if pip_risk > 0 else 3.0
+
+        # Calculate estimated PnL on $10,000 balance at 1% risk ($100 risk)
+        risk_usd = 100.0
+        reward_usd = round(risk_usd * rrr_ratio, 2)
+
+        has_sweep = smc.get('has_ssl_sweep', False) or smc.get('has_bsl_sweep', False) or any('Liquidity Sweep' in c for c in confluences)
+
+        # Determine live scan session execution
+        hr = datetime.utcnow().hour
+        if 7 <= hr < 12:
+            live_sess = "London Session (07:00-12:00)"
+        elif 12 <= hr < 17:
+            live_sess = "New York Session (12:00-17:00)"
+        elif 0 <= hr < 7:
+            live_sess = "Asian Session (00:00-07:00)"
+        else:
+            live_sess = "Off-Peak Session (17:00-00:00)"
+
+        # Build Clean Structured Nodes
         nodes = [
             {
                 "id": "hub",
-                "label": f"🎯 {clean_symbol} (15M)",
+                "label": f"🎯 {clean_symbol} (15M Scan)",
                 "type": "hub",
-                "size": 26,
+                "column": 1,
+                "size": 32,
                 "color": "#3b82f6"
             },
             {
-                "id": "rsi_node",
-                "label": "📊 4H/1D RSI Divergence" if has_rsi_div else "📊 RSI Momentum Aligned",
-                "type": "rsi",
-                "size": 20,
-                "color": "#10b981" if has_rsi_div else "#64748b"
+                "id": "node_bias",
+                "label": f"📈 Daily Bias: {signal_dict.get('daily_bias', 'BULLISH')}",
+                "type": "bias",
+                "column": 2,
+                "size": 22,
+                "color": "#8b5cf6"
             },
             {
-                "id": "smc_node",
+                "id": "node_rsi",
+                "label": "📊 4H/1D RSI Divergence" if has_rsi_div else "📊 RSI Momentum Gate Passed",
+                "type": "rsi",
+                "column": 2,
+                "size": 22,
+                "color": "#10b981" if has_rsi_div else "#3b82f6"
+            },
+            {
+                "id": "node_smc",
                 "label": f"⚡ SMC Zone: {smc.get('zone', 'DISCOUNT')}",
                 "type": "smc",
+                "column": 2,
                 "size": 22,
                 "color": "#a855f7"
             },
             {
-                "id": "dxy_node",
+                "id": "node_sweep",
+                "label": "💧 Liquidity Swept (BSL/SSL)" if has_sweep else "💧 Structure Liquidity Active",
+                "type": "sweep",
+                "column": 2,
+                "size": 22,
+                "color": "#00e5ff" if has_sweep else "#64748b"
+            },
+            {
+                "id": "node_dxy",
                 "label": "💵 DXY Index Aligned" if dxy.get('aligned') else "💵 DXY Index Neutral",
                 "type": "dxy",
-                "size": 20,
+                "column": 2,
+                "size": 22,
                 "color": "#06b6d4" if dxy.get('aligned') else "#64748b"
+            },
+            {
+                "id": "node_session",
+                "label": f"🕐 {live_sess}",
+                "type": "session",
+                "column": 3,
+                "size": 24,
+                "color": "#8b5cf6"
             },
             {
                 "id": "verdict_node",
                 "label": f"{'🟢 BUY' if is_buy else '🔴 SELL'} ({sl_pips:.0f}p SL | {tp_pips:.0f}p TP)",
                 "type": "verdict",
-                "size": 28,
+                "column": 4,
+                "size": 32,
                 "color": "#10b981" if is_buy else "#f43f5e"
             }
         ]
 
-        # Build Clean Edges
+        # Build Clean Structured Edges
         edges = [
             {
                 "source": "hub",
-                "target": "rsi_node",
-                "label": "RSI GATE",
+                "target": "node_bias",
+                "label": "MACRO BIAS",
                 "weight": 4,
-                "color": "#10b981" if has_rsi_div else "#64748b"
+                "color": "#8b5cf6"
             },
             {
                 "source": "hub",
-                "target": "smc_node",
+                "target": "node_rsi",
+                "label": "RSI GATE",
+                "weight": 4,
+                "color": "#10b981" if has_rsi_div else "#3b82f6"
+            },
+            {
+                "source": "hub",
+                "target": "node_smc",
                 "label": "SMC ZONE",
                 "weight": 4,
                 "color": "#a855f7"
             },
             {
                 "source": "hub",
-                "target": "dxy_node",
+                "target": "node_sweep",
+                "label": "LIQUIDITY",
+                "weight": 4,
+                "color": "#00e5ff" if has_sweep else "#64748b"
+            },
+            {
+                "source": "hub",
+                "target": "node_dxy",
                 "label": "MACRO DXY",
                 "weight": 3,
                 "color": "#06b6d4" if dxy.get('aligned') else "#64748b"
             },
             {
-                "source": "rsi_node",
-                "target": "verdict_node",
-                "label": "+1 CONF",
+                "source": "node_bias",
+                "target": "node_session",
+                "label": "PASS-THRU",
                 "weight": 5,
-                "color": "#10b981" if is_buy else "#f43f5e"
+                "color": "#8b5cf6"
             },
             {
-                "source": "smc_node",
+                "source": "node_smc",
+                "target": "node_session",
+                "label": "PASSED",
+                "weight": 5,
+                "color": "#a855f7"
+            },
+            {
+                "source": "node_session",
                 "target": "verdict_node",
-                "label": "STRUCTURE",
+                "label": "EXECUTED",
                 "weight": 5,
                 "color": "#10b981" if is_buy else "#f43f5e"
             }
@@ -553,17 +610,17 @@ class TradeKnowledgeGraph:
             "is_live_scan": True,
             "total_analyzed_trades": 1,
             "metrics": {
-                "avg_win_usd": 300.0,
-                "avg_loss_usd": 100.0,
-                "reward_risk_ratio": 3.0,
-                "expectancy_usd": 200.0,
-                "total_pnl": 0.0,
-                "max_drawdown_percent": 0.0,
+                "avg_win_usd": reward_usd,
+                "avg_loss_usd": risk_usd,
+                "reward_risk_ratio": rrr_ratio,
+                "expectancy_usd": round(reward_usd - risk_usd, 2),
+                "total_pnl": reward_usd,
+                "max_drawdown_percent": 1.0,
                 "max_consec_losses": 0,
                 "win_rate_percent": 100.0
             },
-            "long_stats": {"total": 1 if is_buy else 0, "wins": 1 if is_buy else 0, "losses": 0, "win_rate": 100.0 if is_buy else 0.0, "pnl": 0.0},
-            "short_stats": {"total": 0 if is_buy else 1, "wins": 0 if is_buy else 1, "losses": 0, "win_rate": 0.0 if is_buy else 100.0, "pnl": 0.0},
+            "long_stats": {"total": 1 if is_buy else 0, "wins": 1 if is_buy else 0, "losses": 0, "win_rate": 100.0 if is_buy else 0.0, "pnl": reward_usd if is_buy else 0.0},
+            "short_stats": {"total": 0 if is_buy else 1, "wins": 0 if is_buy else 1, "losses": 0, "win_rate": 0.0 if is_buy else 100.0, "pnl": 0.0 if is_buy else reward_usd},
             "day_matrix": [],
             "nodes": nodes,
             "edges": edges,
@@ -572,9 +629,22 @@ class TradeKnowledgeGraph:
             "failure_causes": {},
             "optimization_rules": [
                 {
-                    "rule": "Mandatory RSI Divergence Prerequisite",
-                    "impact": "Setup is confirmed by RSI Divergence across 1D/4H/1H/15M.",
-                    "recommendation": "Maintain 1:3.0R TP target with strict 50-pip stop loss limit."
+                    "rule_id": 1,
+                    "title": f"Mandatory Daily Bias Alignment ({clean_symbol})",
+                    "impact": f"Trade direction ({direction}) strictly matches 1D Macro Trend Bias.",
+                    "recommendation": "Only take trades in the direction of the daily bias to maximize win probability."
+                },
+                {
+                    "rule_id": 2,
+                    "title": f"Liquidity Sweep & Order Block Confluence ({clean_symbol})",
+                    "impact": "Swept liquidity pools confirm institutional order execution before entry.",
+                    "recommendation": "Target opposing BSL/SSL pools for Take Profit to optimize reward-to-risk ratio."
+                },
+                {
+                    "rule_id": 3,
+                    "title": f"Risk-Reward & Position Sizing Audit ({clean_symbol})",
+                    "impact": f"Targeting 1:{rrr_ratio}R Payoff (+${reward_usd} Target / -${risk_usd} Risk).",
+                    "recommendation": "Never exceed 1.0% account risk per trade with dynamic stop loss buffer."
                 }
             ]
         }

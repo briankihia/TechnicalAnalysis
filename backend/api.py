@@ -411,13 +411,14 @@ def run_strategy_backtest(
     news_filter: bool = Query(False),
     trailing_filter: bool = Query(False),
     daily_bias_filter: bool = Query(True),
+    liquidity_filter: bool = Query(False),
     force_refresh: bool = Query(False)
 ):
     clean = symbol.upper().replace("=X", "").replace("=F", "")
     
     # 1. Fast Path: Check SQLite Cache
     if not force_refresh:
-        cached = Database.get_backtest(clean, period, capital, dxy_filter=dxy_filter, asian_filter=asian_filter, news_filter=news_filter, trailing_filter=trailing_filter, daily_bias_filter=daily_bias_filter)
+        cached = Database.get_backtest(clean, period, capital, dxy_filter=dxy_filter, asian_filter=asian_filter, news_filter=news_filter, trailing_filter=trailing_filter, daily_bias_filter=daily_bias_filter, liquidity_filter=liquidity_filter)
         if cached:
             return sanitize_for_json(cached)
 
@@ -426,7 +427,7 @@ def run_strategy_backtest(
     target_symbol = symbol if ("=" in symbol or "^" in symbol) else f"{clean}=X"
     tf_dfs = fetcher.fetch_all_timeframes(target_symbol, period=period)
     engine = BacktestEngine(initial_capital=capital)
-    res = engine.run_backtest(clean, tf_dfs, dxy_filter=dxy_filter, asian_filter=asian_filter, news_filter=news_filter, trailing_filter=trailing_filter, daily_bias_filter=daily_bias_filter)
+    res = engine.run_backtest(clean, tf_dfs, dxy_filter=dxy_filter, asian_filter=asian_filter, news_filter=news_filter, trailing_filter=trailing_filter, daily_bias_filter=daily_bias_filter, liquidity_filter=liquidity_filter)
     if isinstance(res, dict) and "error" in res:
         res = {
             "symbol": clean,
@@ -445,7 +446,7 @@ def run_strategy_backtest(
         }
     
     # 3. Save Result to SQLite DB
-    Database.save_backtest(clean, period, capital, res, dxy_filter=dxy_filter, asian_filter=asian_filter, news_filter=news_filter, trailing_filter=trailing_filter, daily_bias_filter=daily_bias_filter)
+    Database.save_backtest(clean, period, capital, res, dxy_filter=dxy_filter, asian_filter=asian_filter, news_filter=news_filter, trailing_filter=trailing_filter, daily_bias_filter=daily_bias_filter, liquidity_filter=liquidity_filter)
     return sanitize_for_json(res)
 
 @app.get("/api/knowledge-graph", tags=["AI Trade Knowledge Graph"])

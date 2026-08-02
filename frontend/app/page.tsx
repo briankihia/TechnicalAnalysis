@@ -80,6 +80,8 @@ interface Signal {
     bearish_points?: number;
     active_ob?: boolean;
     active_fvg?: boolean;
+    has_ssl_sweep?: boolean;
+    has_bsl_sweep?: boolean;
     zone?: string;
   };
   dxy_info?: {
@@ -139,6 +141,7 @@ export default function Dashboard() {
   const [newsFilterEnabled, setNewsFilterEnabled] = useState<boolean>(false);
   const [trailingFilterEnabled, setTrailingFilterEnabled] = useState<boolean>(false);
   const [dailyBiasFilterEnabled, setDailyBiasFilterEnabled] = useState<boolean>(true);
+  const [liquidityFilterEnabled, setLiquidityFilterEnabled] = useState<boolean>(false);
   const [backtestPage, setBacktestPage] = useState<number>(1);
   const [backtestPageSize, setBacktestPageSize] = useState<number>(15);
 
@@ -209,14 +212,15 @@ export default function Dashboard() {
     asianFilter: boolean = asianFilterEnabled,
     newsFilter: boolean = newsFilterEnabled,
     trailingFilter: boolean = trailingFilterEnabled,
-    dailyBiasFilter: boolean = dailyBiasFilterEnabled
+    dailyBiasFilter: boolean = dailyBiasFilterEnabled,
+    liquidityFilter: boolean = liquidityFilterEnabled
   ) => {
     setIsBacktesting(true);
     setBacktestResult(null);
     try {
-      let res = await fetch(`/api/backtest?symbol=${encodeURIComponent(sym)}&capital=${accountBalance}&period=${backtestPeriod}&dxy_filter=${dxyFilter}&asian_filter=${asianFilter}&news_filter=${newsFilter}&trailing_filter=${trailingFilter}&daily_bias_filter=${dailyBiasFilter}&force_refresh=${forceRefresh}`, { method: "POST" });
+      let res = await fetch(`/api/backtest?symbol=${encodeURIComponent(sym)}&capital=${accountBalance}&period=${backtestPeriod}&dxy_filter=${dxyFilter}&asian_filter=${asianFilter}&news_filter=${newsFilter}&trailing_filter=${trailingFilter}&daily_bias_filter=${dailyBiasFilter}&liquidity_filter=${liquidityFilter}&force_refresh=${forceRefresh}`, { method: "POST" });
       if (!res.ok) {
-        res = await fetch(`http://localhost:8000/api/backtest?symbol=${encodeURIComponent(sym)}&capital=${accountBalance}&period=${backtestPeriod}&dxy_filter=${dxyFilter}&asian_filter=${asianFilter}&news_filter=${newsFilter}&trailing_filter=${trailingFilter}&daily_bias_filter=${dailyBiasFilter}&force_refresh=${forceRefresh}`, { method: "POST" });
+        res = await fetch(`http://localhost:8000/api/backtest?symbol=${encodeURIComponent(sym)}&capital=${accountBalance}&period=${backtestPeriod}&dxy_filter=${dxyFilter}&asian_filter=${asianFilter}&news_filter=${newsFilter}&trailing_filter=${trailingFilter}&daily_bias_filter=${dailyBiasFilter}&liquidity_filter=${liquidityFilter}&force_refresh=${forceRefresh}`, { method: "POST" });
       }
       if (res.ok) {
         const data = await res.json();
@@ -362,6 +366,7 @@ export default function Dashboard() {
     if (selectedConfluenceFilters.length > 0) {
       const sigConfluences = sig.confluences_list || [];
       const matchesAll = selectedConfluenceFilters.every(cFilter => {
+        if (cFilter === "Liquidity Sweep (SSL/BSL Swept)") return sig.smc_info?.has_ssl_sweep || sig.smc_info?.has_bsl_sweep || sigConfluences.some(c => c.includes("Liquidity Sweep"));
         if (cFilter === "Daily Bias Aligned") return sigConfluences.includes("Daily Bias Aligned");
         if (cFilter === "4H/1D RSI Divergence") return sig.has_htf_rsi_div || sigConfluences.includes("4H/1D RSI Divergence");
         if (cFilter === "SMC Order Block (OB)") return sig.smc_info?.active_ob || sigConfluences.includes("SMC Order Block (OB)");
@@ -818,6 +823,7 @@ export default function Dashboard() {
 
                 <div className="flex flex-wrap items-center gap-2">
                   {[
+                    "Liquidity Sweep (SSL/BSL Swept)",
                     "Daily Bias Aligned",
                     "4H/1D RSI Divergence",
                     "Multi-TF Aligned (3+/4)",
@@ -1607,9 +1613,25 @@ export default function Dashboard() {
 
                   <button
                     onClick={() => {
+                      const nextVal = !liquidityFilterEnabled;
+                      setLiquidityFilterEnabled(nextVal);
+                      handleRunBacktest(selectedPair, false, dxyFilterEnabled, asianFilterEnabled, newsFilterEnabled, trailingFilterEnabled, dailyBiasFilterEnabled, nextVal);
+                    }}
+                    className={`px-3 py-2 rounded-xl border text-xs font-bold transition flex items-center gap-1.5 cursor-pointer ${
+                      liquidityFilterEnabled 
+                        ? "bg-cyan-600/20 text-cyan-300 border-cyan-500/40 shadow-md shadow-cyan-600/10" 
+                        : "bg-slate-900 text-slate-400 border-slate-700 hover:text-white"
+                    }`}
+                  >
+                    <Target className="w-3.5 h-3.5" />
+                    <span>Liquidity Filter: {liquidityFilterEnabled ? "ON (Sweep Only)" : "OFF (All SMC Setups)"}</span>
+                  </button>
+
+                  <button
+                    onClick={() => {
                       const nextVal = !dailyBiasFilterEnabled;
                       setDailyBiasFilterEnabled(nextVal);
-                      handleRunBacktest(selectedPair, false, dxyFilterEnabled, asianFilterEnabled, newsFilterEnabled, trailingFilterEnabled, nextVal);
+                      handleRunBacktest(selectedPair, false, dxyFilterEnabled, asianFilterEnabled, newsFilterEnabled, trailingFilterEnabled, nextVal, liquidityFilterEnabled);
                     }}
                     className={`px-3 py-2 rounded-xl border text-xs font-bold transition flex items-center gap-1.5 cursor-pointer ${
                       dailyBiasFilterEnabled 
@@ -1625,7 +1647,7 @@ export default function Dashboard() {
                     onClick={() => {
                       const nextVal = !dxyFilterEnabled;
                       setDxyFilterEnabled(nextVal);
-                      handleRunBacktest(selectedPair, false, nextVal, asianFilterEnabled, newsFilterEnabled, trailingFilterEnabled, dailyBiasFilterEnabled);
+                      handleRunBacktest(selectedPair, false, nextVal, asianFilterEnabled, newsFilterEnabled, trailingFilterEnabled, dailyBiasFilterEnabled, liquidityFilterEnabled);
                     }}
                     className={`px-3 py-2 rounded-xl border text-xs font-bold transition flex items-center gap-1.5 cursor-pointer ${
                       dxyFilterEnabled 
@@ -1641,7 +1663,7 @@ export default function Dashboard() {
                     onClick={() => {
                       const nextVal = !asianFilterEnabled;
                       setAsianFilterEnabled(nextVal);
-                      handleRunBacktest(selectedPair, false, dxyFilterEnabled, nextVal, newsFilterEnabled, trailingFilterEnabled, dailyBiasFilterEnabled);
+                      handleRunBacktest(selectedPair, false, dxyFilterEnabled, nextVal, newsFilterEnabled, trailingFilterEnabled, dailyBiasFilterEnabled, liquidityFilterEnabled);
                     }}
                     className={`px-3 py-2 rounded-xl border text-xs font-bold transition flex items-center gap-1.5 cursor-pointer ${
                       asianFilterEnabled 
@@ -1657,7 +1679,7 @@ export default function Dashboard() {
                     onClick={() => {
                       const nextVal = !newsFilterEnabled;
                       setNewsFilterEnabled(nextVal);
-                      handleRunBacktest(selectedPair, false, dxyFilterEnabled, asianFilterEnabled, nextVal, trailingFilterEnabled, dailyBiasFilterEnabled);
+                      handleRunBacktest(selectedPair, false, dxyFilterEnabled, asianFilterEnabled, nextVal, trailingFilterEnabled, dailyBiasFilterEnabled, liquidityFilterEnabled);
                     }}
                     className={`px-3 py-2 rounded-xl border text-xs font-bold transition flex items-center gap-1.5 cursor-pointer ${
                       newsFilterEnabled 
@@ -1673,7 +1695,7 @@ export default function Dashboard() {
                     onClick={() => {
                       const nextVal = !trailingFilterEnabled;
                       setTrailingFilterEnabled(nextVal);
-                      handleRunBacktest(selectedPair, false, dxyFilterEnabled, asianFilterEnabled, newsFilterEnabled, nextVal, dailyBiasFilterEnabled);
+                      handleRunBacktest(selectedPair, false, dxyFilterEnabled, asianFilterEnabled, newsFilterEnabled, nextVal, dailyBiasFilterEnabled, liquidityFilterEnabled);
                     }}
                     className={`px-3 py-2 rounded-xl border text-xs font-bold transition flex items-center gap-1.5 cursor-pointer ${
                       trailingFilterEnabled 
@@ -1686,7 +1708,7 @@ export default function Dashboard() {
                   </button>
 
                   <button
-                    onClick={() => handleRunBacktest(selectedPair, true, dxyFilterEnabled, asianFilterEnabled, newsFilterEnabled, trailingFilterEnabled, dailyBiasFilterEnabled)}
+                    onClick={() => handleRunBacktest(selectedPair, true, dxyFilterEnabled, asianFilterEnabled, newsFilterEnabled, trailingFilterEnabled, dailyBiasFilterEnabled, liquidityFilterEnabled)}
                     disabled={isBacktesting}
                     className="px-5 py-2 bg-gradient-to-r from-blue-600 to-indigo-600 hover:from-blue-500 hover:to-indigo-500 text-white font-bold text-xs rounded-xl shadow-lg shadow-blue-600/30 transition cursor-pointer flex items-center gap-2 disabled:opacity-50"
                   >
@@ -2004,8 +2026,8 @@ export default function Dashboard() {
                     </div>
 
                     {/* SVG Interactive Network Graph Canvas */}
-                    <div className="relative w-full overflow-hidden bg-slate-950/80 rounded-xl border border-slate-800/80 p-4 min-h-[380px] flex items-center justify-center">
-                      <svg viewBox="0 0 800 420" className="w-full h-auto max-h-[420px] select-none">
+                    <div className="relative w-full overflow-hidden bg-slate-950/90 rounded-xl border border-slate-800/80 p-5 min-h-[500px] flex items-center justify-center">
+                      <svg viewBox="0 0 1100 540" className="w-full h-auto max-h-[540px] select-none">
                         {/* Define SVG Glow Filters & Markers */}
                         <defs>
                           <filter id="glow-green" x="-20%" y="-20%" width="140%" height="140%">
@@ -2018,102 +2040,168 @@ export default function Dashboard() {
                           </filter>
                         </defs>
 
-                        {/* Render Connecting Edges (Weighted Lines) */}
+                        {/* Render 5-Stage Column Network Nodes & Edges */}
                         {(() => {
-                          const coords: Record<string, { x: number; y: number }> = {
-                            hub: { x: kgMode === "latest" ? 180 : 400, y: 200 },
-                            rsi_node: { x: 450, y: 90 },
-                            smc_node: { x: 450, y: 200 },
-                            dxy_node: { x: 450, y: 310 },
-                            verdict_node: { x: 690, y: 200 },
-                            dxy_aligned: { x: 400, y: 65 },
-                            dxy_off: { x: 400, y: 190 },
-                            dxy_unaligned: { x: 400, y: 335 },
-                            win_node: { x: 620, y: 110 },
-                            loss_node: { x: 620, y: 290 },
-                            sess_lon: { x: 170, y: 80 },
-                            sess_new: { x: 170, y: 160 },
-                            sess_asi: { x: 170, y: 240 },
-                            sess_off: { x: 170, y: 320 },
-                            "cause_asia": { x: 740, y: 360 },
-                            "cause_off-": { x: 740, y: 300 },
-                            "cause_dxy ": { x: 740, y: 240 },
-                            "cause_stop": { x: 740, y: 180 }
+                          const nodes = knowledgeGraphData.nodes || [];
+                          const colXMap: Record<number, number> = { 1: 110, 2: 340, 3: 580, 4: 810, 5: 990 };
+
+                          const getCardDim = (col: number) => {
+                            if (col === 1) return { w: 155, h: 46 };
+                            if (col === 2) return { w: 185, h: 36 };
+                            if (col === 3) return { w: 180, h: 38 };
+                            if (col === 4) return { w: 150, h: 44 };
+                            return { w: 140, h: 34 };
                           };
+                          
+                          // Group nodes into 5 columns
+                          const colGroups: Record<number, any[]> = { 1: [], 2: [], 3: [], 4: [], 5: [] };
+                          nodes.forEach((n: any) => {
+                            let col = n.column || 2;
+                            if (n.type === 'hub') col = 1;
+                            else if (['bias', 'rsi', 'smc', 'sweep', 'dxy', 'filter'].includes(n.type)) col = 2;
+                            else if (['session'].includes(n.type)) col = 3;
+                            else if (['verdict', 'outcome'].includes(n.type)) col = 4;
+                            else if (['failure_cause'].includes(n.type)) col = 5;
+                            colGroups[col] = colGroups[col] || [];
+                            colGroups[col].push(n);
+                          });
+
+                          // Compute X, Y for each node card
+                          const coords: Record<string, { x: number; y: number; col: number }> = {};
+                          [1, 2, 3, 4, 5].forEach((col) => {
+                            const group = colGroups[col] || [];
+                            const total = group.length;
+                            const startY = total === 1 ? 270 : Math.max(75, 270 - (total - 1) * 34);
+                            const gapY = total > 1 ? Math.min(72, 390 / (total - 1)) : 0;
+                            group.forEach((n: any, i: number) => {
+                              coords[n.id] = {
+                                x: colXMap[col] || 550,
+                                y: startY + i * gapY,
+                                col
+                              };
+                            });
+                          });
 
                           return (
                             <g>
+                              {/* 5 Stage Header Overlay Badges */}
+                              <g fontSize="10" fontWeight="extrabold" fill="#64748b" textAnchor="middle" letterSpacing="0.05em">
+                                <text x="110" y="28">STAGE 1: ANCHOR</text>
+                                <text x="340" y="28">STAGE 2: CONFLUENCES</text>
+                                <text x="580" y="28">STAGE 3: SESSION EXECUTION</text>
+                                <text x="810" y="28">STAGE 4: OUTCOME</text>
+                                <text x="990" y="28">STAGE 5: DIAGNOSTICS</text>
+                              </g>
+
+                              {/* Draw Precision-Aligned Connecting Edges & Anchor Dots */}
                               {knowledgeGraphData.edges?.map((edge: any, idx: number) => {
-                                const p1 = coords[edge.source] || { x: 400, y: 200 };
-                                const p2 = coords[edge.target] || { x: 400, y: 200 };
-                                const midX = (p1.x + p2.x) / 2;
-                                const midY = (p1.y + p2.y) / 2;
+                                const p1 = coords[edge.source] || { x: 550, y: 270, col: 1 };
+                                const p2 = coords[edge.target] || { x: 550, y: 270, col: 2 };
+                                const dim1 = getCardDim(p1.col);
+                                const dim2 = getCardDim(p2.col);
+
+                                const startX = p1.x + (dim1.w / 2) + 2;
+                                const startY = p1.y;
+                                const endX = p2.x - (dim2.w / 2) - 2;
+                                const endY = p2.y;
+
+                                const dx = endX - startX;
+                                const controlX1 = startX + dx * 0.45;
+                                const controlX2 = endX - dx * 0.45;
+                                const pathD = `M ${startX} ${startY} C ${controlX1} ${startY}, ${controlX2} ${endY}, ${endX} ${endY}`;
+                                const midX = (startX + endX) / 2;
+                                const midY = (startY + endY) / 2;
+                                const edgeColor = edge.color || "#475569";
 
                                 return (
                                   <g key={idx}>
-                                    <line
-                                      x1={p1.x}
-                                      y1={p1.y}
-                                      x2={p2.x}
-                                      y2={p2.y}
-                                      stroke={edge.color || "#64748b"}
-                                      strokeWidth={Math.max(1.5, Math.min(edge.weight || 2, 6))}
-                                      strokeDasharray={edge.color === "#ef4444" || edge.color === "#f43f5e" ? "4,4" : "none"}
-                                      opacity={0.7}
+                                    {/* Curved Connecting Line */}
+                                    <path
+                                      d={pathD}
+                                      fill="none"
+                                      stroke={edgeColor}
+                                      strokeWidth={Math.max(1.5, Math.min(edge.weight || 2, 4.5))}
+                                      strokeDasharray={edgeColor === "#ef4444" || edgeColor === "#f43f5e" ? "4,4" : "none"}
+                                      opacity={0.75}
                                     />
-                                    <rect
-                                      x={midX - 25}
-                                      y={midY - 9}
-                                      width="50"
-                                      height="16"
-                                      rx="4"
-                                      fill="#0b0e14"
-                                      stroke="#1e293b"
-                                      strokeWidth="1"
-                                    />
-                                    <text
-                                      x={midX}
-                                      y={midY + 3}
-                                      fill="#94a3b8"
-                                      fontSize="9"
-                                      fontWeight="bold"
-                                      textAnchor="middle"
-                                      fontFamily="monospace"
-                                    >
-                                      {edge.label}
-                                    </text>
+                                    {/* Exit & Entry Anchor Dots */}
+                                    <circle cx={startX} cy={startY} r="3" fill={edgeColor} />
+                                    <circle cx={endX} cy={endY} r="3" fill={edgeColor} />
+
+                                    {/* Edge Label Badge */}
+                                    {edge.label && (
+                                      <g>
+                                        <rect
+                                          x={midX - 28}
+                                          y={midY - 8}
+                                          width="56"
+                                          height="16"
+                                          rx="4"
+                                          fill="#090d16"
+                                          stroke="#1e293b"
+                                          strokeWidth="1"
+                                        />
+                                        <text
+                                          x={midX}
+                                          y={midY + 3.5}
+                                          fill="#94a3b8"
+                                          fontSize="8"
+                                          fontWeight="bold"
+                                          textAnchor="middle"
+                                          fontFamily="monospace"
+                                        >
+                                          {edge.label}
+                                        </text>
+                                      </g>
+                                    )}
                                   </g>
                                 );
                               })}
 
-                              {/* Render Visual Nodes */}
-                              {knowledgeGraphData.nodes?.map((node: any, idx: number) => {
-                                const pos = coords[node.id] || { x: 400, y: 200 };
+                              {/* Render Precision Visual Glassmorphism Cards */}
+                              {nodes.map((node: any, idx: number) => {
+                                const pos = coords[node.id] || { x: 550, y: 270, col: 2 };
                                 const isSelected = selectedKgNode?.id === node.id;
+                                const col = pos.col;
+                                const dim = getCardDim(col);
+                                const halfW = dim.w / 2;
+                                const halfH = dim.h / 2;
 
                                 return (
                                   <g
                                     key={idx}
-                                    className="cursor-pointer transition-all hover:scale-110"
+                                    className="cursor-pointer transition-all hover:scale-105"
                                     onClick={() => setSelectedKgNode(node)}
                                   >
-                                    <circle
-                                      cx={pos.x}
-                                      cy={pos.y}
-                                      r={node.size || 20}
-                                      fill={node.color}
-                                      opacity={isSelected ? 1.0 : 0.85}
-                                      stroke={isSelected ? "#ffffff" : "#0f172a"}
-                                      strokeWidth={isSelected ? 3 : 2}
-                                      filter={node.type === "hub" ? "url(#glow-blue)" : node.id === "win_node" ? "url(#glow-green)" : "none"}
+                                    {/* Main Card Rect */}
+                                    <rect
+                                      x={pos.x - halfW}
+                                      y={pos.y - halfH}
+                                      width={dim.w}
+                                      height={dim.h}
+                                      rx="8"
+                                      fill="#131722"
+                                      stroke={isSelected ? "#ffffff" : node.color || "#334155"}
+                                      strokeWidth={isSelected ? 2.5 : 1.2}
+                                      className="shadow-xl"
                                     />
+                                    {/* Left Accent Status Bar */}
+                                    <rect
+                                      x={pos.x - halfW}
+                                      y={pos.y - halfH}
+                                      width="4.5"
+                                      height={dim.h}
+                                      rx="2"
+                                      fill={node.color || "#3b82f6"}
+                                    />
+                                    {/* Inner Title Label */}
                                     <text
-                                      x={pos.x}
-                                      y={pos.y + (node.size || 20) + 14}
+                                      x={pos.x - halfW + 11}
+                                      y={pos.y + 4}
                                       fill="#f8fafc"
-                                      fontSize="10"
+                                      fontSize={col === 5 ? "8.5" : "9.5"}
                                       fontWeight="bold"
-                                      textAnchor="middle"
+                                      fontFamily="sans-serif"
                                     >
                                       {node.label}
                                     </text>
@@ -2125,6 +2213,30 @@ export default function Dashboard() {
                         })()}
                       </svg>
                     </div>
+
+                    {/* Interactive Node Diagnostic Card */}
+                    {selectedKgNode && (
+                      <div className="p-4 rounded-xl bg-slate-900 border border-blue-500/40 flex items-center justify-between text-xs text-slate-200 animate-in fade-in duration-200">
+                        <div className="flex items-center gap-3">
+                          <span className="w-3 h-3 rounded-full shrink-0" style={{ backgroundColor: selectedKgNode.color }} />
+                          <div>
+                            <span className="font-bold text-white block">{selectedKgNode.label}</span>
+                            <span className="text-[11px] text-slate-400">
+                              Node ID: <code className="text-amber-300">{selectedKgNode.id}</code> | Category: <code className="text-blue-300">{selectedKgNode.type}</code>
+                              {selectedKgNode.win_rate !== undefined && ` | Win Rate: ${selectedKgNode.win_rate}%`}
+                              {selectedKgNode.total !== undefined && ` | Trades: ${selectedKgNode.total}`}
+                              {selectedKgNode.pnl !== undefined && ` | PnL: $${selectedKgNode.pnl}`}
+                            </span>
+                          </div>
+                        </div>
+                        <button
+                          onClick={() => setSelectedKgNode(null)}
+                          className="px-2.5 py-1 text-[11px] font-bold text-slate-400 hover:text-white bg-slate-800 rounded-lg cursor-pointer"
+                        >
+                          Dismiss
+                        </button>
+                      </div>
+                    )}
                   </div>
 
                   {/* 24-Hour Session Win Rate Heatmap Grid */}

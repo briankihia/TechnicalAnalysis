@@ -280,12 +280,14 @@ class StrategyEngine:
 
         if smc_15m.get('summary', {}).get('has_bullish_ob'): smc_bullish_points += 1
         if smc_15m.get('summary', {}).get('has_bullish_fvg'): smc_bullish_points += 1
+        if smc_15m.get('summary', {}).get('has_ssl_sweep'): smc_bullish_points += 1  # +1 SSL Liquidity Sweep!
         if smc_15m.get('summary', {}).get('zone') == 'DISCOUNT': smc_bullish_points += 1
         if smc_4h.get('summary', {}).get('has_bullish_ob'): smc_bullish_points += 1
         if htf_bullish_rsi_div: smc_bullish_points += 1  # Option B +1 Confluence Boost!
 
         if smc_15m.get('summary', {}).get('has_bearish_ob'): smc_bearish_points += 1
         if smc_15m.get('summary', {}).get('has_bearish_fvg'): smc_bearish_points += 1
+        if smc_15m.get('summary', {}).get('has_bsl_sweep'): smc_bearish_points += 1  # +1 BSL Liquidity Sweep!
         if smc_15m.get('summary', {}).get('zone') == 'PREMIUM': smc_bearish_points += 1
         if smc_4h.get('summary', {}).get('has_bearish_ob'): smc_bearish_points += 1
         if htf_bearish_rsi_div: smc_bearish_points += 1  # Option B +1 Confluence Boost!
@@ -298,6 +300,9 @@ class StrategyEngine:
             "bearish_points": smc_bearish_points,
             "active_ob": smc_15m.get('summary', {}).get('has_bullish_ob') or smc_15m.get('summary', {}).get('has_bearish_ob'),
             "active_fvg": smc_15m.get('summary', {}).get('has_bullish_fvg') or smc_15m.get('summary', {}).get('has_bearish_fvg'),
+            "has_ssl_sweep": smc_15m.get('summary', {}).get('has_ssl_sweep', False),
+            "has_bsl_sweep": smc_15m.get('summary', {}).get('has_bsl_sweep', False),
+            "pools": smc_15m.get('pools', {}),
             "zone": smc_15m.get('summary', {}).get('zone', 'NEUTRAL'),
             "htf_rsi_divergence": htf_bullish_rsi_div or htf_bearish_rsi_div
         }
@@ -341,11 +346,19 @@ class StrategyEngine:
                 trail_trigger = price + (2.0 * risk)
                 tp = price + (3.0 * risk)
 
+                # Dynamic BSL Liquidity Target Optimization
+                bsl_targets = [p['price'] for p in smc_15m.get('pools', {}).get('bsl', []) if p['price'] > price]
+                if bsl_targets:
+                    nearest_bsl = min(bsl_targets)
+                    if nearest_bsl > (price + 1.5 * risk):
+                        tp = max(tp, nearest_bsl)
+
                 dxy_eval = DXYEngine.evaluate_dxy_confluence(symbol, direction)
 
                 # Construct explicit Confluences List
                 confluences_list = []
                 if daily_bias == "BULLISH": confluences_list.append("Daily Bias Aligned")
+                if smc_15m.get('summary', {}).get('has_ssl_sweep'): confluences_list.append("Liquidity Sweep (SSL Swept)")
                 if htf_bullish_rsi_div: confluences_list.append("4H/1D RSI Divergence")
                 if div_15m.get('bullish'): confluences_list.append("15M RSI Divergence")
                 if bullish_count >= 3: confluences_list.append("Multi-TF Aligned (3+/4)")
@@ -445,11 +458,19 @@ class StrategyEngine:
                 trail_trigger = price - (2.0 * risk)
                 tp = price - (3.0 * risk)
 
+                # Dynamic SSL Liquidity Target Optimization
+                ssl_targets = [p['price'] for p in smc_15m.get('pools', {}).get('ssl', []) if p['price'] < price]
+                if ssl_targets:
+                    nearest_ssl = max(ssl_targets)
+                    if nearest_ssl < (price - 1.5 * risk):
+                        tp = min(tp, nearest_ssl)
+
                 dxy_eval = DXYEngine.evaluate_dxy_confluence(symbol, direction)
 
                 # Construct explicit Confluences List
                 confluences_list = []
                 if daily_bias == "BEARISH": confluences_list.append("Daily Bias Aligned")
+                if smc_15m.get('summary', {}).get('has_bsl_sweep'): confluences_list.append("Liquidity Sweep (BSL Swept)")
                 if htf_bearish_rsi_div: confluences_list.append("4H/1D RSI Divergence")
                 if div_15m.get('bearish'): confluences_list.append("15M RSI Divergence")
                 if bearish_count >= 3: confluences_list.append("Multi-TF Aligned (3+/4)")
